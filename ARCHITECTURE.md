@@ -1,0 +1,45 @@
+# Spatial Photo 架构
+
+## Mac 重建与资产
+
+```text
+Safari 上传照片 → FastAPI 解析并限流 → SQLite 串行任务
+→ Pillow 校正 EXIF / ICC → Apple SHARP + PyTorch MPS
+→ 原始 PLY → 属性验证与空间分层筛选 → PlayCanvas 压缩 PLY
+→ 单一 HTTPS Origin 提供场景、缩略图和 metadata.json
+```
+
+- `backend/app/jobs.py` 持久化任务阶段与内容哈希。文件原子发布，队列中和生成中可取消。任务子进程和命令行基准共用推理锁。原始上传在处理结束后清理。生成库保留去除 EXIF 的归一化照片与原始模型。
+- `backend/app/reconstruct.py` 调用固定版本的 SHARP 网络和导出，记录设备以及权重载入、推理、导出、优化的时间。MPS 算子回退默认开启。自动模式在 MPS 推理异常后可退回完整 CPU 执行并记录原因。
+- `backend/app/assets.py` 读取 SHARP 的 RDF 坐标、WXYZ 四元数、对数尺度、logit 透明度和 sRGB SH DC。移动优化按图像网格、深度分层、透明度和投影占面积排序。原 PLY 独立保留。浏览器使用固定版本 Spark 读取压缩 PLY，并在 Worker 生成多级细节。
+- Uvicorn 分别监听 Mac 回环地址和选定的局域网 IPv4。配对凭据通过二维码的 URL 片段传入，再交换为 Secure SameSite HttpOnly Cookie。上传、场景和详细诊断需要配对。证书下载端口专门提供公开根证书或安装描述文件。路径由 UUID 和固定资产名称隔离。
+
+## 浏览器相机、定位和交互
+
+- CameraManager 的唯一视频流供 WebGL 背景、ArUco、MediaPipe 和录制共用。摄像头帧留在浏览器。IndexedDB 保存最近查看的场景 ID，场景资产由 Mac 提供。
+- ArUco Worker 检测四角，主线程使用平面 POSIT 获取尺度化旋转和平移，验证像素重投影误差及相邻姿态，再对位置 EMA、旋转 SLERP。Three.js 投影和手势射线使用同一套内参以及 object-fit 裁剪。默认从视角估计焦距，可用正视已知尺寸和实测距离标定。
+- 实验模式用 JSFeat FAST/ORB、Hamming 匹配和 RANSAC 单应矩阵跟踪已知平面。无需环境布置之外的标签，但要求参考图纹理、实际宽度和近似平面，适用于打印照片或书封。图案跟踪使用同一套标定、姿态和平滑，用户可随时切回 ArUco。短时失锁可用获授权的设备方向辅助旋转，平移仍取自视觉定位。
+- MediaPipe 在支持的浏览器优先尝试模块 Worker 和本地 WASM 模型，失败时重建为节流的主线程检测。手势采用归一化掌宽、两帧捏合确认、阈值迟滞和短时丢失容忍。手部二维坐标通过真实相机投影射线与代理球、平面求交。掌宽变化提供有限相对深度，环境遮挡和深度仍属于浏览器能力限制。
+- Three.js + Spark 使用 WebGL2 执行 Gaussian Splatting。RDF 经 X 轴半周转换为 RUB。独立的预览相机限制单图的偏航、俯仰偏移。Dyno 修改器执行粒子展开、边缘淡化、局部排斥场和恢复。画质管理根据帧时间、长任务和手势耗时调节渲染 DPR、高斯预算及视觉刷新频率。合成录制从同一视频源绘制真实画面，然后合成透明的 WebGL 图层。
+
+## AIHome 和 Home Assistant 扩展契约
+
+在现有 `/api/scenes/{uuid}` 上复用场景标识、只读资产清单和场景生成元数据。后续可选的本地适配器负责为 AIHome 导入场景引用和预览缩略图，独立发放限定资源的访问凭据，每次读取前在 Mac 校验作用域和过期时间。
+
+Home Assistant 自定义集成可将场景 ID 和工作队列状态作为只读实体；可选服务 `spatial_photo.open_scene` 向已配对终端发送场景引用。完成、失败和用户主动切换场景可映射为事件。场景引用比转发照片或模型适合家庭自动化；采集、渲染和录制由终端完成。
+
+## 上游依赖和许可
+
+| 项目 | 已用版本或来源 | 许可入口 |
+| --- | --- | --- |
+| Apple SHARP 代码 | `aed6527499ef91cba3b54c18d49a870f25947190` | [Apple 软件许可](https://github.com/apple-aiml-research/ml-sharp/blob/aed6527499ef91cba3b54c18d49a870f25947190/LICENSE)及[子组件声明](https://github.com/apple-aiml-research/ml-sharp/blob/aed6527499ef91cba3b54c18d49a870f25947190/ACKNOWLEDGEMENTS) |
+| Apple SHARP 模型 | `sharp_2572gikvuh.pt`，SHA-256 `94211a75198c47f61fca7d739ba08a215418d8d398d48fddf023baccc24f073d` | [Apple Machine Learning Research Model License](https://github.com/apple-aiml-research/ml-sharp/blob/aed6527499ef91cba3b54c18d49a870f25947190/LICENSE_MODEL)，适用于非商业科研，排除产品开发和商业用途 |
+| Spark / Three.js | 2.4.0 / 0.180.0 | MIT；[Spark](https://github.com/sparkjsdev/spark/blob/main/LICENSE)、[Three.js](https://github.com/mrdoob/three.js/blob/dev/LICENSE) |
+| PlayCanvas SplatTransform | 3.13.1 | [MIT](https://github.com/playcanvas/splat-transform/blob/main/LICENSE) |
+| js-aruco2 / JSFeat | 2.0.0 / 0.0.8 | MIT；[ArUco](https://github.com/damianofalcioni/js-aruco2/blob/master/LICENSE.txt)、[JSFeat](https://github.com/inspirit/jsfeat/blob/master/LICENSE) |
+| MediaPipe | Tasks Vision 1.2.3，Hand Landmarker FP16 v1 | SDK 为 [Apache 2.0](https://github.com/google-ai-edge/mediapipe/blob/master/LICENSE)，模型从[官方 Hand Landmarker 文档](https://developers.google.com/edge/mediapipe/solutions/vision/hand_landmarker)指定地址安装 |
+| Python 应用 | Python 3.13.11，PyTorch 2.8.0，FastAPI 0.135.1，Uvicorn 0.41.0，Pillow 11.3.0，NumPy 2.3.3，plyfile 1.1.2 | 分别依照上游许可；[PyTorch](https://github.com/pytorch/pytorch/blob/main/LICENSE)、[FastAPI](https://github.com/fastapi/fastapi/blob/master/LICENSE)、[plyfile GPL-3.0-or-later](https://github.com/dranjan/python-plyfile/blob/master/COPYING) |
+| 示例照片 | Jaime Reimer 的 Moraine Lake 照片 | [照片和摄影者](https://www.pexels.com/photo/beautiful-view-of-moraine-lake-2662116/)、[Pexels 许可](https://www.pexels.com/license/) |
+| 手部测试图 | Google MediaPipe `thumb_up.jpg` | [官方测试图](https://storage.googleapis.com/mediapipe-assets/thumb_up.jpg)，下载到本地测试缓存 |
+
+依赖版本见 `frontend/package-lock.json`、`backend/requirements.txt` 和固定 SHARP 提交中的上游依赖清单。Git 忽略用户数据、证书私钥、配对凭据、模型权重、生成资产、测试视频和日志。

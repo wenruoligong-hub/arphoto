@@ -1,0 +1,163 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+  <meta name="theme-color" content="#101018">
+  <link rel="icon" type="image/svg+xml" href="/markers/aruco-42.svg">
+  <meta name="description" content="用在你 Mac 上运行的 SHARP，把普通照片变成可以走近观看的空间照片。">
+  <title>Spatial Photo · 空间照片</title>
+</head>
+<body>
+  <header class="topbar">
+    <div class="shell nav">
+      <a class="brand" href="/" aria-label="Spatial Photo 首页"><span class="brand-icon" aria-hidden="true"><i></i><i></i><i></i></span><span>Spatial Photo</span></a>
+      <nav aria-label="主导航"><a href="/">照片</a><a href="/marker">定位卡</a><a href="/diagnostics">诊断</a></nav>
+      <button type="button" id="connection" class="connection muted" data-link-state="pending"><span class="dot"></span><span id="connection-text">正在连接 Mac</span></button>
+    </div>
+  </header>
+
+  <main id="home" class="shell" hidden>
+    <section class="intro">
+      <h1>把一张照片<br><span>带进现实。</span></h1>
+      <p>从相册选一张照片，在 Mac 上重建它的纵深。<br class="desktop">用 iPhone 打开 AR，就能走近回忆。</p>
+    </section>
+
+    <section id="generation" class="panel generation" hidden aria-label="重建任务">
+      <img id="job-photo" alt="待重建的照片" hidden>
+      <div>
+        <h2 id="job-title">重建空间照片</h2>
+        <p id="job-stage" role="status" aria-live="polite"></p>
+        <progress id="upload-progress" max="100" hidden></progress>
+        <div class="job-actions"><button id="job-cancel" class="button subtle" type="button">取消任务</button><button id="job-open" class="button primary" type="button" hidden>查看三维结果</button></div>
+      </div>
+    </section>
+
+    <div class="workspace">
+      <section class="panel create">
+        <h2>创建空间照片</h2>
+        <p>照片上传到已配对的 Mac，推理与存储都在局域网内完成。</p>
+        <label id="dropzone" class="dropzone" for="photo-input" tabindex="0">
+          <span class="upload-icon" data-icon="upload" aria-hidden="true"></span>
+          <strong>从相册选取照片</strong><span>或将文件拖放到这里</span>
+        </label>
+        <input id="photo-input" class="visually-hidden" type="file" accept="image/jpeg,image/png,image/webp,image/heic,image/heif,.jpg,.jpeg,.png,.webp,.heic,.heif">
+        <small id="upload-formats">JPG · PNG · WebP · HEIC/HEIF　/　最多 30 MB</small>
+      </section>
+
+      <section class="featured panel" aria-label="内置示例 山间静水">
+        <img src="/demo/lake.webp" alt="松林、雪山和碧蓝湖泊">
+        <div class="feature-content">
+          <div><div class="feature-label"><span data-icon="layers"></span> 内置示例</div><h2>山间静水</h2><p>从一张照片重建的空间场景</p></div>
+          <button type="button" class="button feature-button" id="open-demo"><span data-icon="cube"></span> 三维预览</button>
+        </div>
+      </section>
+    </div>
+
+    <section class="library" aria-labelledby="library-title">
+      <div class="section-heading"><h2 id="library-title">我的场景</h2><span id="scene-count"></span></div>
+      <div class="library-grid" id="library"></div>
+    </section>
+  </main>
+
+  <main id="marker-page" class="shell single-page" hidden>
+    <a href="/" class="back-link">返回照片</a>
+    <h1>空间定位卡</h1>
+    <p>在另一台设备上显示这张卡，或按实际尺寸打印。用后置镜头对准带白边的整张卡。</p>
+    <section class="panel marker-panel">
+      <div class="marker-print"><img src="/markers/aruco-42.svg" width="400" height="400" alt="AR 定位标记 42"></div>
+      <div class="marker-info">
+        <h2>默认边长 15 cm</h2>
+        <p>用尺量黑色方框的外边长，白边留空。可在 AR 调试面板里输入实测尺寸。</p>
+        <p>打印时关闭「适合页面」，使用 100% 比例。</p>
+        <div class="job-actions"><button class="button primary" id="print-marker" type="button"><span data-icon="print"></span> 打印定位卡</button><a class="button subtle" href="/markers/aruco-42.svg" download="spatial-photo-aruco42.svg">下载 SVG</a></div>
+      </div>
+    </section>
+  </main>
+
+  <main id="diagnostics-page" class="shell single-page" hidden>
+    <a href="/" class="back-link">返回照片</a>
+    <h1>设备诊断</h1>
+    <p>使用真机后置镜头对准定位卡，并把手伸入画面。可录一段视频后导出结果。</p>
+    <div class="diag-layout">
+      <section class="panel diag-list">
+        <h2>真机验收</h2>
+        <dl id="diag-checks"></dl>
+        <div class="job-actions"><button id="diag-test" class="button primary" type="button">开启 AR 联调</button><button id="diag-export" class="button subtle" type="button">导出 JSON</button></div>
+      </section>
+      <aside class="panel diag-aside">
+        <h2>持续运行</h2><p>可在 AR 调试面板启动 10 分钟测试。运行时保持页面前台，并让定位卡和手掌进入画面。</p>
+        <p>录制完成后保存视频，检查摄像头画面和高斯图层是否同时可见。</p>
+        <a class="button subtle" href="/marker">打开定位卡</a>
+      </aside>
+    </div>
+  </main>
+
+  <section id="studio" data-mode="preview" class="studio" aria-label="三维查看器" hidden>
+    <video id="camera" class="camera" autoplay muted playsinline hidden></video>
+    <canvas id="gl" aria-label="Gaussian Splatting 三维场景"></canvas>
+    <div id="preview-matte" class="preview-matte"></div>
+    <div class="studio-head">
+      <button type="button" id="close-studio" class="button control-square" title="退出预览" aria-label="退出预览"><span data-icon="close"></span></button>
+      <div class="studio-title"><h2 id="studio-title">空间照片</h2><p id="studio-details"></p></div>
+      <button type="button" id="debug-toggle" class="button control-square" title="调试面板" aria-label="调试面板"><span data-icon="settings"></span></button>
+    </div>
+    <div class="studio-status"><output id="tracking-status" hidden></output><p id="stage-message" role="status"></p></div>
+    <div class="preview-help" id="preview-help">拖动改变视角 · 双指缩放</div>
+    <div class="studio-actions" id="preview-actions">
+      <button type="button" class="button subtle" id="preview-reset"><span data-icon="reset"></span> 复位</button>
+      <button type="button" class="button primary" id="open-ar"><span data-icon="camera"></span> 开启 AR</button>
+    </div>
+    <div id="ar-controls" class="studio-actions" hidden>
+      <button id="ar-reset" class="button control-square" title="重置锚点" aria-label="重置锚点" type="button"><span data-icon="reset"></span></button>
+      <button id="ar-tool" class="button subtle" type="button" aria-pressed="false">移动</button>
+      <button id="ar-expand" class="button primary" type="button">放置并展开</button>
+      <button id="ar-record" class="button control-square record" type="button" title="开始录制" aria-label="开始录制"><span></span></button>
+    </div>
+    <div class="camera-message panel" id="camera-error" hidden><p id="camera-error-text"></p><button id="camera-retry" type="button" class="button primary">重试</button><button id="camera-back" type="button" class="button subtle">返回预览</button></div>
+    <aside id="debug" class="debug panel" hidden aria-label="调试面板">
+      <h3>设备调试</h3>
+      <div class="fieldgrid">
+        <label>画质<select id="quality"><option value="auto">自动</option><option value="low">低</option><option value="medium">中</option><option value="high">高</option></select></label>
+        <label>定位卡边长（cm）<input id="marker-size" type="number" min="5" max="100" step=".5" value="15"></label>
+        <label>长边视野（°）<input id="camera-fov" type="number" min="40" max="95" step=".1" value="68"></label>
+        <label>标定镜头距离（cm）<input id="calibration-distance" type="number" min="15" max="250" value="50"></label>
+        <label>平移平滑（ms）<input id="position-tau" type="number" min="25" max="380" value="95" step="5"></label>
+        <label>旋转平滑（ms）<input id="rotation-tau" type="number" min="25" max="380" value="110" step="5"></label>
+        <label>捏合阈值<input id="pinch-in" type="number" min=".12" max=".48" step=".01" value=".28"></label>
+        <label>松开阈值<input id="pinch-out" type="number" min=".25" max=".75" step=".01" value=".44"></label>
+      </div>
+      <div class="debug-actions">
+        <button id="calibrate" type="button" class="button subtle">正面距离标定</button>
+        <button id="imu" type="button" class="button subtle">启用 IMU</button>
+        <button id="natural-select" type="button" class="button subtle">实验 · 选择平面参考图</button>
+        <button id="natural-clear" type="button" class="button subtle" hidden>切回定位卡</button>
+        <input type="file" id="natural-file" accept="image/jpeg,image/png,image/webp" class="visually-hidden">
+        <button id="use-original" type="button" class="button subtle">加载原始 PLY</button>
+        <button id="endurance" type="button" class="button subtle">10 分钟测试</button>
+        <button id="debug-export" type="button" class="button subtle">导出 JSON</button>
+      </div>
+      <output id="debug-message"></output>
+      <pre id="debug-stats"></pre>
+    </aside>
+  </section>
+
+  <dialog id="pair-dialog" class="panel">
+    <form id="pair-form">
+      <h2>连接你的 Mac</h2>
+      <p>扫描启动终端中的项目二维码，或输入终端显示的配对码。</p>
+      <label for="pair-code">配对码</label>
+      <input id="pair-code" type="password" autocomplete="off" autocapitalize="off" spellcheck="false" required>
+      <p id="pair-error" role="status"></p>
+      <div class="job-actions"><button class="button subtle" type="button" id="pair-cancel">取消</button><button class="button primary" type="submit">连接</button></div>
+    </form>
+  </dialog>
+  <dialog id="record-dialog" class="panel">
+    <h2>录制完成</h2>
+    <video id="record-preview" controls playsinline></video>
+    <div class="job-actions"><button id="record-close" class="button subtle" type="button">关闭</button><a id="record-download" class="button subtle" download>下载</a><button id="record-share" class="button primary" type="button" hidden>分享视频</button></div>
+  </dialog>
+  <div id="toast" class="toast panel" role="status" aria-live="polite" hidden></div>
+  <script type="module" src="/src/main.ts"></script>
+</body>
+</html>

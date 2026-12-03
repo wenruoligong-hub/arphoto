@@ -1,0 +1,333 @@
+import { Euler, Quaternion, Vector3 } from 'three'
+import { AR } from 'js-aruco2'
+import { intrinsics, makePoseEstimator, type Intrinsics, type Pose } from './geometry'
+
+export type TrackingState = 'TRACKING' | 'LIMITED' | 'LOST' | 'RELOCALIZING'
+export interface TrackingProvider {
+  start(): void
+  stop(): void
+  update(video: HTMLVideoElement, timestamp: number): void
+  getCameraPose(): Pose | undefined
+  getTrackingState(): TrackingState
+  getConfidence(): number
+  reset(): void
+}
+export function trackingState(age: number, relocalizing: boolean): TrackingState {
+  return age > 480 ? 'LOST' : age > 145 ? 'LIMITED' : relocalizing ? 'RELOCALIZING' : 'TRACKING'
+}
+
+type MarkerFrame = {
+  marker?: Marker; width: number; height: number; timestamp: number; sequence: number; elapsed: number
+  featureQuality?: number; inliers?: number
+}
+
+export class OrientationAssist {
+  private current?: Quaternion
+  private reference?: Quaternion
+  private readonly euler = new Euler()
+  private readonly backward = new Quaternion(-Math.SQRT1_2, 0, 0, Math.SQRT1_2)
+  private readonly screen = new Quaternion()
+  private readonly z = new Vector3(0, 0, 1)
+  private readonly delta = new Quaternion()
+  active = false
+  private motion?: { alpha: number | null; beta: number | null; gamma: number | null }
+  get angularRate() { return this.motion }
+
+  async enable() {
+    const types = [window.DeviceOrientationEvent, window.DeviceMotionEvent]
+    if (!types[0]) throw new Error('此浏览器无设备方向传感器。')
+    const permissions = await Promise.all(types.map(type => {
+      const request = (type as unknown as { requestPermission?: () => Promise<string> })?.requestPermission
+      return request ? request.call(type) : Promise.resolve('granted')
+    }))
+    if (permissions[0] !== 'granted') throw new Error('未授予设备方向权限。')
+    window.addEventListener('deviceorientation', this.onSensor)
+    if (permissions[1] === 'granted') window.addEventListener('devicemotion', this.onMotion)
+    this.active = true
+  }
+
+  private onSensor = (event: DeviceOrientationEvent) => {
+    if (event.alpha === null || event.beta === null || event.gamma === null) return
+    const rad = Math.PI / 180
+    const angle = window.screen.orientation?.angle ?? (window.orientation as number | undefined) ?? 0
+    this.effective().setFromEuler(this.euler.set(event.beta*rad, event.alpha*rad, -event.gamma*rad, 'YXZ'))
+      .multiply(this.backward).multiply(this.screen.setFromAxisAngle(this.z, -angle * rad))
+  }
+
+  private onMotion = (event: DeviceMotionEvent) => {
+    const rate = event.rotationRate
+    if (rate) this.motion = { alpha: rate.alpha, beta: rate.beta, gamma: rate.gamma }
+  }
+
+  private effective() { return this.current ??= new Quaternion() }
+  anchor() {
+    if (this.current) (this.reference ??= new Quaternion()).copy(this.current)
+  }
+  predict(out: Quaternion, visual: Quaternion) {
+    if (this.current && this.reference) {
+      this.delta.copy(this.reference).invert().multiply(this.current)
+      if (this.delta.w < 0) this.delta.set(-this.delta.x, -this.delta.y, -this.delta.z, -this.delta.w)
+      const angle = 2 * Math.acos(Math.min(1, this.delta.w))
+      if (angle > .20) this.delta.slerp(new Quaternion(), 1 - .20 / angle)
+      return out.copy(visual).multiply(this.delta).normalize()
+    }
+    return out.copy(visual)
+  }
+  stop() {
+    window.removeEventListener('deviceorientation', this.onSensor)
+    window.removeEventListener('devicemotion', this.onMotion)
+    this.motion = undefined
+    this.active = false
+    this.current = this.reference = undefined
+  }
+}
+
+export class MarkerTrackingProvider implements TrackingProvider {
+  markerSize = 0.15
+  fov = 68
+  positionTau = .095
+  rotationTau = .11
+  processingWidth = 512
+  rate = 22
+  calibration: Intrinsics = intrinsics(1280, 720, this.fov)
+  private detector?: InstanceType<typeof AR.Detector>
+  private worker?: Worker
+  private useWorker = true
+  private templateId = 0
+  private templateWait?: { id: number; accept: (count: number) => void; reject: (error: Error) => void }
+  private naturalFactor = 1
+  naturalError?: string
+  mode: 'aruco' | 'natural' = 'aruco'
+  inliers: number | undefined
+  private sample: number | undefined
+  private phase: TrackingState = 'LOST'
+  private time = 0
+  private lastFrame = -Infinity
+  private lastDetection = -Infinity
+  private lastVideoTime = -1
+  private reacquiredAt = -Infinity
+  private confidence = 0
+  private sequence = 0
+  private previousWidth = 0
+  private previousHeight = 0
+  private projectionKey = ''
+  private estimator = makePoseEstimator(this.markerSize, this.calibration)
+  private raw?: Pose
+  private visual?: Pose
+  private predicted?: Pose
+  private enabled = false
+  private lastCorners?: Pixel[]
+  readonly imu = new OrientationAssist()
+  readonly canvas = document.createElement('canvas')
+  private context = this.canvas.getContext('2d', { willReadFrequently: true })!
+  runtimeMs = 0
+  accepted = 0
+
+  start() {
+    this.stop()
+    this.enabled = true
+    this.reset()
+    if (this.useWorker) {
+      try {
+        this.worker = new Worker(new URL('./marker.worker.ts', import.meta.url), { type: 'module' })
+        this.worker.onmessage = ({ data }: MessageEvent<
+          (MarkerFrame & { type: 'frame' })
+          | { type: 'template'; request: number; features?: number; error?: string }
+          | { type: 'frame-error'; error: string }
+        >) => {
+          if (data.type === 'frame') {
+            this.sample = undefined
+            this.accept(data)
+          } else if (data.type === 'template' && this.templateWait?.id === data.request) {
+            if (data.features) this.templateWait.accept(data.features)
+            else this.templateWait.reject(new Error(data.error || '参考图初始化失败。'))
+            this.templateWait = undefined
+          } else if (data.type === 'frame-error') {
+            this.naturalError = data.error
+            this.disableWorker()
+          }
+        }
+        this.worker.onerror = () => { this.disableWorker() }
+      } catch {
+        this.disableWorker()
+      }
+    }
+  }
+
+  private disableWorker() {
+    this.worker?.terminate()
+    this.worker = undefined
+    this.sample = undefined
+    this.useWorker = false
+    this.templateWait?.reject(new Error('设备无法启动自然图像 Worker。'))
+    this.templateWait = undefined
+    this.useMarker()
+  }
+
+  stop() {
+    this.worker?.terminate()
+    this.worker = undefined
+    this.enabled = false
+    this.templateWait?.reject(new Error('本次 AR 会话已结束。'))
+    this.templateWait = undefined
+    this.imu.stop()
+    this.useMarker()
+  }
+
+  reset() {
+    this.raw = this.visual = this.predicted = undefined
+    this.sample = undefined
+    this.sequence++
+    this.phase = 'LOST'
+    this.confidence = this.accepted = 0
+    this.lastDetection = this.lastFrame = this.reacquiredAt = -Infinity
+    this.lastVideoTime = -1
+    this.lastCorners = undefined
+    this.inliers = undefined
+  }
+
+  async setNaturalReference(file: File) {
+    const worker = this.worker
+    if (!worker) throw new Error('请先开启 AR。此模式需要可用的视觉 Worker。')
+    const url = URL.createObjectURL(file)
+    const photo = new Image()
+    photo.src = url
+    try {
+      await photo.decode()
+      if (worker !== this.worker) throw new Error('AR 会话已经结束。')
+      const scale = Math.min(1,480 / Math.max(photo.naturalWidth,photo.naturalHeight))
+      const canvas = document.createElement('canvas')
+      canvas.width = Math.round(photo.naturalWidth*scale)
+      canvas.height = Math.round(photo.naturalHeight*scale)
+      if (Math.min(canvas.width,canvas.height) < 110) throw new Error('请使用边长至少 110 像素的参考图。')
+      const context = canvas.getContext('2d')!
+      context.drawImage(photo,0,0,canvas.width,canvas.height)
+      const image = context.getImageData(0,0,canvas.width,canvas.height)
+      const aspect = Math.min(canvas.width,canvas.height)/canvas.width
+      const request = ++this.templateId
+      const features = await new Promise<number>((resolve,reject) => {
+        const timer = window.setTimeout(() => {
+          if (this.templateWait?.id === request) this.templateWait = undefined
+          reject(new Error('自然图像预处理超时。'))
+        },8000)
+        this.templateWait?.reject(new Error('正在改用另一张参考图。'))
+        this.templateWait = { id:request, accept:count => { clearTimeout(timer); resolve(count) },
+          reject:error => { clearTimeout(timer); reject(error) } }
+        worker.postMessage({type:'template',image,request},[image.data.buffer])
+      })
+      this.naturalFactor = aspect
+      this.mode = 'natural'
+      this.naturalError = undefined
+      this.reset()
+      return features
+    } finally {
+      URL.revokeObjectURL(url)
+    }
+  }
+
+  useMarker() {
+    this.mode = 'aruco'
+    this.naturalFactor = 1
+    this.reset()
+  }
+
+  update(video: HTMLVideoElement, now: number) {
+    this.time = now
+    if (!this.enabled || !video.videoWidth || !video.videoHeight || video.readyState < 2) {
+      this.phase = 'LOST'
+      return
+    }
+    const width = video.videoWidth, height = video.videoHeight
+    const actualMarkerSize = this.markerSize*this.naturalFactor
+    const key = [width, height, this.fov, actualMarkerSize, this.mode].join(':')
+    if (key !== this.projectionKey) {
+      this.calibration = intrinsics(width, height, this.fov)
+      this.estimator = makePoseEstimator(actualMarkerSize, this.calibration)
+      this.projectionKey = key
+      this.reset()
+    }
+    const delta = Math.min(.1, Math.max(.001, (now - this.lastFrame) / 1000))
+    this.lastFrame = now
+    const age = now - this.lastDetection
+    this.phase = trackingState(age, now - this.reacquiredAt < 280)
+    if (this.visual && this.raw && age < 480) {
+      this.visual.position.lerp(this.raw.position, 1 - Math.exp(-delta / this.positionTau))
+      this.visual.orientation.slerp(this.raw.orientation, 1 - Math.exp(-delta / this.rotationTau))
+    }
+    if (this.sample !== undefined && now - this.sample > 1100) this.disableWorker()
+    if (this.sample !== undefined || now - this.lastCapture < 1000 / (this.mode === 'natural' ? Math.min(this.rate,15) : this.rate) || video.currentTime === this.lastVideoTime) return
+    this.lastVideoTime = video.currentTime
+    this.lastCapture = now
+    const processingScale = Math.min(1, this.processingWidth / Math.max(width, height))
+    const dw = Math.round(width * processingScale), dh = Math.round(height * processingScale)
+    if (dw !== this.previousWidth || dh !== this.previousHeight) {
+      this.canvas.width = this.previousWidth = dw
+      this.canvas.height = this.previousHeight = dh
+    }
+    this.context.drawImage(video, 0, 0, dw, dh)
+    const image = this.context.getImageData(0, 0, dw, dh)
+    if (this.worker) {
+      this.sample = now
+      this.worker.postMessage({ type:'frame', image, timestamp: now, sequence: this.sequence, natural:this.mode === 'natural' }, [image.data.buffer])
+      return
+    }
+    this.detector ??= new AR.Detector({ dictionaryName: 'ARUCO_MIP_36h12', maxHammingDistance: 2 })
+    const start = performance.now()
+    const marker = this.detector.detect(image).find(item => item.id === 42)
+    this.accept({ marker, width: dw, height: dh, timestamp: now, sequence: this.sequence, elapsed: performance.now()-start })
+  }
+  private lastCapture = -Infinity
+
+  private accept({ marker, width, height, timestamp, sequence, elapsed, featureQuality, inliers }: MarkerFrame) {
+    if (!this.enabled || sequence !== this.sequence || this.time - timestamp > 350) return
+    this.runtimeMs = elapsed
+    if (!marker) return
+    const k = this.calibration
+    const corners = marker.corners.map(p => ({ x: p.x * k.width / width, y: p.y * k.height / height }))
+    const shortest = Math.min(...corners.map((p,i) => Math.hypot(p.x-corners[(i+1)%4].x, p.y-corners[(i+1)%4].y)))
+    if (shortest < 23 * k.width / width) return
+    const pose = this.estimator(corners, this.raw)
+    if (!pose || pose.error > Math.max(4, shortest * .035)) return
+    const stale = timestamp - this.lastDetection > 480
+    if (!stale && this.raw && (pose.position.distanceTo(this.raw.position) > .56
+      || pose.orientation.angleTo(this.raw.orientation) > 1.0)) return
+    this.lastCorners = corners
+    this.inliers = inliers
+    this.raw = pose
+    this.lastDetection = timestamp
+    this.accepted++
+    if (stale) this.reacquiredAt = this.time
+    if (!this.visual) this.visual = { position: pose.position.clone(), orientation: pose.orientation.clone(), error: pose.error }
+    this.imu.anchor()
+    this.confidence = Math.min(1, shortest / (k.width * .13)) * Math.exp(-pose.error / Math.max(3, shortest*.05)) * (featureQuality ?? 1)
+  }
+
+  calibrateAt(distance: number) {
+    const corners = this.lastCorners
+    if (!corners || this.phase !== 'TRACKING') throw new Error('请先正对定位卡并保持跟踪。')
+    const lengths = corners.map((p,i) => Math.hypot(p.x-corners[(i+1)%4].x, p.y-corners[(i+1)%4].y))
+    if (Math.max(...lengths) / Math.min(...lengths) > 1.17) throw new Error('请保持镜头与定位卡平行。')
+    const focal = distance * lengths.reduce((a,b) => a+b, 0) / (4 * this.markerSize * this.naturalFactor)
+    const k = this.calibration
+    const fov = 360 / Math.PI * Math.atan(Math.max(k.width,k.height) / (2*focal))
+    if (fov < 40 || fov > 95) throw new Error('标定距离或定位卡尺寸超出可用范围。')
+    this.fov = Math.round(fov * 10) / 10
+    return this.fov
+  }
+
+  getTrackingState() { return this.phase }
+  getConfidence() {
+    const age = this.time - this.lastDetection
+    return this.phase === 'LOST' ? 0 : this.confidence * (age > 145 ? Math.max(.1, 1 - (age - 145)/335) : 1)
+  }
+  getCameraPose() {
+    if (!this.visual) return
+    if (this.phase !== 'LIMITED' || !this.imu.active) return this.visual
+    this.predicted ??= { position: new Vector3(), orientation: new Quaternion(), error: 0 }
+    this.predicted.position.copy(this.visual.position)
+    this.imu.predict(this.predicted.orientation, this.visual.orientation)
+    return this.predicted
+  }
+  get execution() { return this.worker ? 'worker' : 'main' }
+  get reprojectionError() { return this.raw?.error }
+}

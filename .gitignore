@@ -1,0 +1,13 @@
+/data/
+/logs/
+/.venv/
+/.env
+/frontend/node_modules/
+/frontend/dist/
+/frontend/public/wasm/
+/frontend/public/models/*.task
+/frontend/playwright-report/
+/frontend/test-results/
+__pycache__/
+.pytest_cache/
+.DS_Store

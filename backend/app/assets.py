@@ -1,0 +1,103 @@
+from pathlib import Path
+import subprocess
+
+import numpy as np
+from plyfile import PlyData, PlyElement
+
+from .config import ROOT
+
+POSITION = ("x", "y", "z")
+COLOR = ("f_dc_0", "f_dc_1", "f_dc_2")
+SCALE = ("scale_0", "scale_1", "scale_2")
+ROTATION = ("rot_0", "rot_1", "rot_2", "rot_3")
+PROPERTIES = (*POSITION, *COLOR, "opacity", *SCALE, *ROTATION)
+
+
+def columns(vertices, names):
+    return np.column_stack([vertices[name] for name in names])
+
+
+def optimize(source: Path, destination: Path, focal_px: float, size: tuple[int, int],
+             budget=550_000):
+    data = PlyData.read(source)
+    vertices = data["vertex"].data
+    if not set(PROPERTIES).issubset(vertices.dtype.names or ()) or not len(vertices):
+        raise ValueError("SHARP PLY is missing Gaussian attributes")
+
+    xyz = columns(vertices, POSITION)
+    scale = columns(vertices, SCALE)
+    quaternion = columns(vertices, ROTATION)
+    color = columns(vertices, COLOR)
+    norms = np.linalg.norm(quaternion, axis=1)
+    logits = np.clip(vertices["opacity"], -20, 20)
+    alpha = 1 / (1 + np.exp(-logits))
+    valid = (
+        np.isfinite(xyz).all(axis=1) & (np.abs(xyz).max(axis=1) < 4000) & (xyz[:, 2] > 0)
+        & np.isfinite(scale).all(axis=1) & (scale.max(axis=1) < 8)
+        & np.isfinite(color).all(axis=1) & np.isfinite(norms) & (norms > 0.001)
+        & np.isfinite(logits)
+    )
+    if not valid.any():
+        raise ValueError("SHARP PLY contains no valid Gaussian splats")
+    full = xyz[valid]
+    visible = valid & (alpha >= 0.018)
+    if not visible.any():
+        visible = valid
+    indexes = np.flatnonzero(visible)
+    if len(indexes) > budget:
+        # Allocate representation across photo tiles and relative depth. Within each
+        # stratum prioritize visible opacity and projected footprint, with a cap
+        # that keeps a few oversized Gaussians from consuming the mobile budget.
+        points = xyz[indexes]
+        log_depth = np.log(points[:, 2])
+        lo, hi = np.percentile(log_depth, [2, 98])
+        depth = np.clip((log_depth - lo) / max(hi - lo, 1e-5), 0, .999)
+        uv = points[:, :2] / points[:, 2:3] * focal_px / np.asarray(size) + 0.5
+        tile = (np.clip(uv, 0, .999) * 48).astype(np.int32)
+        group = (tile[:, 0] * 48 + tile[:, 1]) * 8 + (depth * 8).astype(np.int32)
+        top_scales = np.sort(scale[indexes], axis=1)[:, 1:]
+        footprint = np.exp(top_scales.sum(axis=1)) * (focal_px / points[:, 2]) ** 2
+        score = alpha[indexes] * np.sqrt(np.minimum(footprint, 96))
+        by_group = np.lexsort((-score, group))
+        sorted_group = group[by_group]
+        ranks = np.arange(len(indexes))
+        starts = np.maximum.accumulate(np.where(np.r_[True, np.diff(sorted_group) != 0], ranks, 0))
+        counts = np.bincount(group, minlength=48 * 48 * 8)
+        coverage = (ranks - starts) / np.sqrt(counts[sorted_group])
+        priority = score[by_group] / (1 + coverage)
+        best = by_group[np.argpartition(priority, -budget)[-budget:]]
+        indexes = np.sort(indexes[best])
+
+    mobile = np.empty(len(indexes), dtype=[(name, "<f4") for name in PROPERTIES])
+    for name in PROPERTIES:
+        mobile[name] = vertices[name][indexes]
+    mobile["opacity"] = logits[indexes]
+    for index, name in enumerate(ROTATION):
+        mobile[name] = quaternion[indexes, index] / norms[indexes]
+    intermediate = destination / "mobile.ply"
+    compressed = destination / "mobile.compressed.ply"
+    PlyData([PlyElement.describe(mobile, "vertex")], byte_order="<").write(intermediate)
+    result = subprocess.run(
+        [str(ROOT / "frontend/node_modules/.bin/splat-transform"), intermediate, compressed],
+        capture_output=True, text=True, timeout=120,
+    )
+    if result.returncode or not compressed.is_file() or compressed.stat().st_size < 128:
+        raise RuntimeError(f"Mobile asset compression failed: {result.stderr[-2000:]}")
+    compressed_data = PlyData.read(compressed)
+    if compressed_data["vertex"].count != len(mobile) or "chunk" not in compressed_data:
+        raise RuntimeError("Compressed PLY failed vertex/chunk validation")
+    intermediate.unlink()
+
+    bounds = np.percentile(xyz[visible], [8, 92], axis=0)
+    center = np.median(xyz[visible], axis=0)
+    if not np.isfinite(bounds).all() or np.max(bounds[1] - bounds[0]) < 1e-6:
+        raise ValueError("Degenerate Gaussian bounds")
+    return {
+        "gaussians": len(vertices), "mobile_gaussians": len(indexes),
+        "invalid_gaussians": int((~valid).sum()),
+        "original_bytes": source.stat().st_size, "mobile_bytes": compressed.stat().st_size,
+        "bounds": [full.min(axis=0).tolist(), full.max(axis=0).tolist()],
+        "display_bounds": bounds.tolist(), "center": center.tolist(),
+        "coordinates": "OpenCV RDF; rotate pi about X for Three.js RUB",
+        "quaternion": "wxyz", "color": "sRGB SH DC", "opacity": "logit", "scale": "natural log",
+    }

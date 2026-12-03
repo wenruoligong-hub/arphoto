@@ -1,0 +1,214 @@
+import * as THREE from 'three'
+import { SparkRenderer, SplatMesh } from '@sparkjsdev/spark'
+import type { Scene } from './api'
+import { SplatEffects } from './effects'
+import { cover, projection, type Intrinsics, type Pose } from './geometry'
+
+export class SplatSceneManager {
+  readonly camera = new THREE.PerspectiveCamera(50, 1, .02, 100)
+  readonly stage = new THREE.Scene()
+  readonly object = new THREE.Group()
+  readonly effects = new SplatEffects()
+  readonly focus = new THREE.Vector3()
+  readonly localHand = new THREE.Vector3()
+  readonly proxy = new THREE.Sphere()
+  readonly shadow: THREE.Mesh<THREE.PlaneGeometry, THREE.ShaderMaterial>
+  renderer: THREE.WebGLRenderer
+  spark: SparkRenderer
+  mesh?: SplatMesh
+  current?: Scene
+  width = 1
+  height = 1
+  dpr = 1
+  extent = 1
+  bounds?: THREE.Box3
+  lost = false
+  firstRender = false
+  private loadIndex = 0
+  private desiredOriginal = false
+  private pending?: SplatMesh
+  private dprCap = 1.15
+  private lod = 250_000
+  private readonly resizeObserver: ResizeObserver
+  private readonly previewOffset = new THREE.Vector3()
+  private readonly previewTarget = new THREE.Vector3()
+  private readonly previewHome = new THREE.Vector3()
+  private readonly fit = new THREE.Vector3()
+
+  constructor(readonly canvas: HTMLCanvasElement, private report: (message: string) => void,
+              private contextChange: (lost: boolean) => void) {
+    const { renderer, spark } = this.createRenderer()
+    this.renderer = renderer
+    this.spark = spark
+    this.stage.add(this.object, spark)
+    this.shadow = new THREE.Mesh(new THREE.PlaneGeometry(1, 1), new THREE.ShaderMaterial({
+      transparent: true, depthWrite: false,
+      uniforms: { opacity: { value: 0 } },
+      vertexShader: 'varying vec2 coord; void main(){ coord=uv; gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.0); }',
+      fragmentShader: 'varying vec2 coord; uniform float opacity; void main(){ float a=1.0-smoothstep(0.0,0.5,length(coord-0.5)); gl_FragColor=vec4(0.03,0.06,0.08,a*a*opacity); }',
+    }))
+    this.shadow.visible = false
+    this.stage.add(this.shadow)
+    this.resizeObserver = new ResizeObserver(() => this.resize())
+    this.resizeObserver.observe(canvas)
+    canvas.addEventListener('webglcontextlost', this.onLost)
+    canvas.addEventListener('webglcontextrestored', this.onRestored)
+    this.resize()
+  }
+
+  private createRenderer() {
+    const renderer = new THREE.WebGLRenderer({ canvas: this.canvas, alpha: true, antialias: false, powerPreference: 'high-performance' })
+    renderer.setClearColor(0x000000, 0)
+    const spark = new SparkRenderer({ renderer, enableLod: true, lodSplatCount: this.lod,
+      minSortIntervalMs: 22, maxStdDev: Math.sqrt(7), sortRadial: false })
+    return { renderer, spark }
+  }
+
+  private onLost = (event: Event) => {
+    event.preventDefault()
+    this.lost = true
+    this.contextChange(true)
+  }
+
+  private onRestored = () => {
+    try {
+      const scene = this.current
+      this.stage.remove(this.spark)
+      this.spark.dispose()
+      this.renderer.dispose()
+      this.unload(false)
+      const { renderer, spark } = this.createRenderer()
+      this.renderer = renderer
+      this.spark = spark
+      this.stage.add(spark)
+      this.lost = false
+      this.resize()
+      if (scene) void this.load(scene, this.desiredOriginal).then(() => this.contextChange(false),
+        error => this.report(String(error)))
+      else this.contextChange(false)
+    } catch (error) {
+      this.report(String(error))
+    }
+  }
+
+  setQuality(dpr: number, lod: number) {
+    this.dprCap = dpr
+    this.lod = lod
+    this.spark.lodSplatCount = lod
+    this.resize()
+  }
+
+  private resize() {
+    if (this.lost) return
+    const width = this.canvas.clientWidth, height = this.canvas.clientHeight
+    if (!width || !height) return
+    this.width = width
+    this.height = height
+    this.dpr = Math.min(this.dprCap, window.devicePixelRatio || 1)
+    this.renderer.setPixelRatio(this.dpr)
+    this.renderer.setSize(width, height, false)
+  }
+
+  async load(scene: Scene, original = false, progress?: (ratio?: number) => void) {
+    const loadIndex = ++this.loadIndex
+    this.current = scene
+    this.desiredOriginal = original
+    const meta = scene.metadata
+    const [minimum, maximum] = meta.display_bounds
+    this.focus.set(meta.center[0], meta.center[1], minimum[2] + .20*(maximum[2]-minimum[2]))
+    this.fit.fromArray(maximum).sub(new THREE.Vector3().fromArray(minimum))
+    this.extent = Math.max(this.fit.x, this.fit.y, this.fit.z*.68, .005)
+    const mesh = new SplatMesh({
+      url: scene.assets[original ? 'original.ply' : 'mobile.compressed.ply'],
+      lod: true, lodAbove: 25_000, nonLod: false, raycastable: false,
+      objectModifier: this.effects.modifier,
+      onProgress: event => progress?.(event.total > 0 ? event.loaded / event.total : undefined),
+    })
+    this.pending = mesh
+    try {
+      await mesh.initialized
+      if (loadIndex !== this.loadIndex || this.lost) { mesh.dispose(); return }
+      if (this.mesh) { this.object.remove(this.mesh); this.mesh.dispose() }
+      this.mesh = mesh
+      mesh.quaternion.set(1, 0, 0, 0)
+      mesh.position.set(-this.focus.x, this.focus.y, this.focus.z)
+      this.object.add(mesh)
+      this.bounds = new THREE.Box3(new THREE.Vector3().fromArray(meta.bounds[0]), new THREE.Vector3().fromArray(meta.bounds[1]))
+      this.previewHome.set(-this.focus.x, this.focus.y, this.focus.z).divideScalar(this.extent)
+      this.firstRender = false
+      progress?.(1)
+    } catch (error) {
+      mesh.dispose()
+      if (loadIndex === this.loadIndex) throw error
+    } finally {
+      if (this.pending === mesh) this.pending = undefined
+    }
+  }
+
+  unload(clear = true) {
+    this.loadIndex++
+    if (this.mesh) {
+      this.object.remove(this.mesh)
+      this.mesh.dispose()
+    }
+    this.mesh = undefined
+    this.pending = undefined
+    this.bounds = undefined
+    this.firstRender = false
+    if (clear) this.current = undefined
+  }
+
+  preview(yaw: number, pitch: number, zoom: number) {
+    if (!this.current || !this.mesh) return
+    const { image_size: [width, height], focal_px: focal } = this.current.metadata
+    const fit = Math.min(this.width / width, this.height / height)
+    const k = { width, height, fx: focal * zoom, fy: focal * zoom, cx: width / 2, cy: height / 2 }
+    projection(k, { scale: fit, x: (this.width-width*fit)/2, y: (this.height-height*fit)/2,
+      width: this.width, height: this.height }, this.camera.projectionMatrix, .005, 80)
+    this.camera.projectionMatrixInverse.copy(this.camera.projectionMatrix).invert()
+    this.object.position.set(0, 0, 0)
+    this.object.quaternion.identity()
+    this.object.scale.setScalar(1/this.extent)
+    this.object.visible = true
+    this.shadow.visible = false
+    this.previewOffset.set(yaw, pitch, 0)
+    this.camera.position.copy(this.previewHome).add(this.previewOffset)
+    this.previewTarget.copy(this.previewHome)
+    this.previewTarget.z -= Math.max(this.previewHome.z, .8)
+    this.previewTarget.addScaledVector(this.previewOffset, .24)
+    this.camera.up.set(0, 1, 0)
+    this.camera.lookAt(this.previewTarget)
+    this.camera.updateMatrixWorld(true)
+  }
+
+  tracked(pose: Pose, k: Intrinsics) {
+    const crop = cover(k.width, k.height, this.width, this.height)
+    projection(k, crop, this.camera.projectionMatrix)
+    this.camera.projectionMatrixInverse.copy(this.camera.projectionMatrix).invert()
+    this.camera.position.copy(pose.position)
+    this.camera.quaternion.copy(pose.orientation)
+    this.camera.updateMatrixWorld(true)
+  }
+
+  draw() {
+    if (this.lost) return
+    this.renderer.render(this.stage, this.camera)
+    if (this.mesh && this.object.visible && (this.spark.geometry as THREE.InstancedBufferGeometry).instanceCount > 0) this.firstRender = true
+  }
+
+  get gl() { return this.renderer.getContext() }
+  get activeSplats() { return (this.spark.geometry as THREE.InstancedBufferGeometry).instanceCount }
+  get isMobileAsset() { return !this.desiredOriginal }
+  get loading() { return !!this.pending }
+
+  dispose() {
+    this.unload()
+    this.resizeObserver.disconnect()
+    this.canvas.removeEventListener('webglcontextlost', this.onLost)
+    this.canvas.removeEventListener('webglcontextrestored', this.onRestored)
+    this.shadow.geometry.dispose()
+    this.shadow.material.dispose()
+    this.spark.dispose()
+    this.renderer.dispose()
+  }
+}

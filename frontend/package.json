@@ -1,0 +1,26 @@
+{
+  "name": "spatial-photo",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "tsc --noEmit && vite build",
+    "test": "vitest run",
+    "test:e2e": "playwright test"
+  },
+  "dependencies": {
+    "@mediapipe/tasks-vision": "1.2.3",
+    "@playcanvas/splat-transform": "3.13.1",
+    "@sparkjsdev/spark": "2.4.0",
+    "js-aruco2": "2.0.0",
+    "jsfeat": "0.0.8",
+    "three": "0.180.0"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.65.2",
+    "@types/three": "0.180.0",
+    "typescript": "5.9.3",
+    "vite": "8.4.1",
+    "vitest": "5.1.2"
+  }
+}
