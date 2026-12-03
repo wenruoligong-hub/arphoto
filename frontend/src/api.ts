@@ -7,12 +7,29 @@ export type Metadata = {
   bounds: [[number,number,number], [number,number,number]];
   display_bounds: [[number,number,number], [number,number,number]];
   center: [number,number,number]; mobile_gaussians: number; gaussians: number;
-  original_bytes: number; mobile_bytes: number; total_seconds: number;
+  original_bytes: number; mobile_bytes: number; detail_gaussians?: number; detail_bytes?: number; total_seconds: number;
   inference_seconds: number; device: string
 }
 export type Scene = Job & {
   assets: Record<'photo.jpg'|'thumbnail.webp'|'original.ply'|'mobile.compressed.ply'|'metadata.json', string>
+    & { 'detail.compressed.ply'?: string }
   metadata: Metadata
+}
+
+export type SceneAsset = 'detail' | 'mobile' | 'original'
+
+export function sceneAsset(scene: Scene, asset: SceneAsset) {
+  const { metadata, assets } = scene
+  if (asset === 'original') {
+    return { kind: 'original' as const, label: '原始 PLY', url: assets['original.ply'],
+      splats: metadata.gaussians, bytes: metadata.original_bytes }
+  }
+  if (asset === 'detail' && assets['detail.compressed.ply'] && metadata.detail_gaussians && metadata.detail_bytes) {
+    return { kind: 'detail' as const, label: '高清', url: assets['detail.compressed.ply'],
+      splats: metadata.detail_gaussians, bytes: metadata.detail_bytes }
+  }
+  return { kind: 'mobile' as const, label: '移动版', url: assets['mobile.compressed.ply'],
+    splats: metadata.mobile_gaussians, bytes: metadata.mobile_bytes }
 }
 
 export class ApiError extends Error {

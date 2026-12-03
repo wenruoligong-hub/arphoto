@@ -10,7 +10,7 @@ from plyfile import PlyData
 import pytest
 
 from backend.app.assets import PROPERTIES
-from backend.app.config import ROOT, checkpoint
+from backend.app.config import DETAIL_ASSET, ROOT, checkpoint
 
 
 def verify_assets(path: Path):
@@ -28,7 +28,12 @@ def verify_assets(path: Path):
     assert mobile["vertex"].count == metadata["mobile_gaussians"]
     assert "chunk" in mobile
     assert (path / "mobile.compressed.ply").stat().st_size == metadata["mobile_bytes"]
-    assert metadata["mobile_bytes"] < metadata["original_bytes"]
+    detail = PlyData.read(path / DETAIL_ASSET)
+    assert detail["vertex"].count == metadata["detail_gaussians"]
+    assert "chunk" in detail
+    assert metadata["detail_gaussians"] == metadata["gaussians"] - metadata["invalid_gaussians"]
+    assert (path / DETAIL_ASSET).stat().st_size == metadata["detail_bytes"]
+    assert metadata["mobile_bytes"] <= metadata["detail_bytes"] < metadata["original_bytes"]
     assert Image.open(path / "thumbnail.webp").format == "WEBP"
     assert not Image.open(path / "photo.jpg").getexif()
     return metadata

@@ -23,10 +23,18 @@ SHARP 的网络在 MPS 上运行。报告中的时间覆盖其 `predict_image` �
 - Vitest 10 项通过，覆盖实际定位卡检测、合成位姿的三维旋转/平移、竖屏裁切投影、捏合迟滞、射线求交、跟踪丢失状态，以及模拟手部点驱动的抓取、拖动、释放和收回。
 - 桌面 Chrome 使用真实 SHARP 资产验证原始 PLY 和压缩 PLY、WebGL context loss 恢复、视差变化和诊断导出。Playwright WebKit 完成过竖屏布局、压缩 PLY 渲染和拒绝摄像头后的预览。
 - Chrome 的明确标注测试视频通过同一 MediaStream 向 ArUco 与 MediaPipe 提供帧。MediaPipe Worker 实际检测到 21 个关键点。跟踪丢失恢复、触摸展开、局部排斥场渐消和实验 ORB 图案定位已通过。Chrome 合成录制由 ffprobe 识别为 H.264 MP4，1280 × 720，名义 30 fps，2.23 秒，283,533 bytes。Chrome 取样曾记录 58.3 fps，P95 16.7 ms，手势频率 17.1 Hz，手部推理 33.7 ms，均来自 Mac 桌面测试。
-- 完整复测及桌面 10 分钟稳定性测试已启动，其最新输出见 `logs/final-test.log`。脚本会将长跑及分浏览器的数据保存到 `logs/`。
+- 上一版本的桌面 Chrome AR 测试视频连续运行 600 秒，平均 60.0 fps，累计 36,476 帧，未发生上下文丢失。桌面 WebKit 的合成摄像头夹具收到权限拒绝，真机相机仍待验收。日志见 `logs/final-test.log` 和 `logs/chrome-ar-endurance.json`。
 
 ## iPhone 17 Pro Max 验收
 
 本机 `xcrun devicectl list devices` 返回无设备。真机可在 Safari 的 `/diagnostics` 开启联调、测试初次信任、实体后置摄像头、定位卡距离和角度、隔空抓取、松开展开、手掌扰动、IMU、锁屏和横竖屏恢复、竖屏视频分享及十分钟大场景性能，并导出 JSON。Playwright 的 WebKit 手机视窗结果属于桌面预检，真机 FPS 和交互延迟待测。
 
 单图 SHARP 主要适合近原始视角，极端侧角仍会显示拉伸、浮点与不可见区域缺失。AR 锚定依赖可见平面。手掌深度和局部扰动为空间近似，场景中的真实遮挡与 LiDAR 深度不在本地 Safari 实现范围内。
+
+
+## 高清版更新
+
+- 同一张示例的默认三维预览，从旧版绘制 250,000 个高斯提高到 1,179,648 个。高清压缩文件为 19,206,805 bytes（18.3 MiB），比原始 PLY 小约 71%。已有三个场景从原始 PLY 本地生成高清资产，无需重新运行 SHARP。
+- Mac Chrome、1250 × 900 视窗的原始视角下，同一中心裁切区域相对于归一化照片的 PSNR 从 23.0 dB 增至 29.4 dB。两次短时预览取样约为 58.3 和 55.5 fps，P95 均为 16.8 ms。结果限于此场景和设备。前后对照与截图保存到 `logs/quality-comparison.jpg`、`logs/quality-before.png` 和 `logs/quality-after.png`。
+- 高清模式开关、LOD 动态适配与手机真机帧率属于不同指标。真机的高画质连续性和最大可用帧率待测。
+- 高清版 Chrome 5 项端到端用例和 WebKit 手机视窗 2 项预检已通过。WebKit 440 × 956 视窗以 DPR 2.4 绘制约 118 万个高斯，短时预览快照约为 56.1 fps。桌面 Chrome AR 测试视频的自动画质短时快照为 60.0 fps，实际选中约 68 万高斯。

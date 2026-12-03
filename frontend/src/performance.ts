@@ -1,8 +1,8 @@
 export type QualityChoice = 'auto' | 'low' | 'medium' | 'high'
 const levels = [
-  { name: 'low', dpr: .8, lod: 100_000, hands: 15, trackSize: 384, trackHz: 16 },
-  { name: 'medium', dpr: 1.15, lod: 250_000, hands: 22, trackSize: 512, trackHz: 23 },
-  { name: 'high', dpr: 1.65, lod: 550_000, hands: 28, trackSize: 640, trackHz: 28 },
+  { name: 'low', dpr: 1, lod: 160_000, renderScale: 1.10, hands: 15, trackSize: 384, trackHz: 16 },
+  { name: 'medium', dpr: 1.45, lod: 420_000, renderScale: .94, hands: 22, trackSize: 512, trackHz: 23 },
+  { name: 'high', dpr: 1.85, lod: 800_000, renderScale: .76, hands: 28, trackSize: 640, trackHz: 28 },
 ] as const
 
 export class AdaptiveQualityManager {
@@ -14,7 +14,7 @@ export class AdaptiveQualityManager {
   private changed = 0
   private bad = 0
   private good = 0
-  private level = 1
+  private level = 2
   private choice: QualityChoice = 'auto'
   private observer?: PerformanceObserver
   stats = { fps: 0, p50: 0, p95: 0, droppedRatio: 0, longTasks: 0, frameCount: 0, contextLosses: 0 }
@@ -27,15 +27,16 @@ export class AdaptiveQualityManager {
   }
 
   get current() { return levels[this.level] }
+  get selection() { return this.choice }
 
   select(choice: QualityChoice) {
     this.choice = choice
-    if (choice !== 'auto') this.level = levels.findIndex(level => level.name === choice)
+    this.level = choice === 'auto' ? 2 : levels.findIndex(level => level.name === choice)
     this.changed = performance.now()
     this.bad = this.good = 0
   }
 
-  frame(now: number, visionMs: number) {
+  frame(now: number, visionMs: number, allowAdaptation: boolean) {
     if (this.last && now - this.last < 1000) {
       this.frameTimes[this.index++ % this.frameTimes.length] = now - this.last
       this.count = Math.min(this.count + 1, this.frameTimes.length)
@@ -51,7 +52,7 @@ export class AdaptiveQualityManager {
     this.stats.p50 = pick(.5)
     this.stats.p95 = pick(.95)
     this.stats.droppedRatio = samples.reduce((sum,value) => sum + Number(value > 34), 0) / samples.length
-    if (this.choice !== 'auto') return false
+    if (this.choice !== 'auto' || !allowAdaptation) return false
     if (this.stats.fps < 34 || this.stats.p95 > 42 || visionMs > 51) {
       this.bad++
       this.good = 0

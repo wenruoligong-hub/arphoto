@@ -5,13 +5,13 @@
 ```text
 Safari 上传照片 → FastAPI 解析并限流 → SQLite 串行任务
 → Pillow 校正 EXIF / ICC → Apple SHARP + PyTorch MPS
-→ 原始 PLY → 属性验证与空间分层筛选 → PlayCanvas 压缩 PLY
+→ 原始 PLY → 属性验证 → 全量高清与分层筛选的移动版压缩 PLY
 → 单一 HTTPS Origin 提供场景、缩略图和 metadata.json
 ```
 
 - `backend/app/jobs.py` 持久化任务阶段与内容哈希。文件原子发布，队列中和生成中可取消。任务子进程和命令行基准共用推理锁。原始上传在处理结束后清理。生成库保留去除 EXIF 的归一化照片与原始模型。
 - `backend/app/reconstruct.py` 调用固定版本的 SHARP 网络和导出，记录设备以及权重载入、推理、导出、优化的时间。MPS 算子回退默认开启。自动模式在 MPS 推理异常后可退回完整 CPU 执行并记录原因。
-- `backend/app/assets.py` 读取 SHARP 的 RDF 坐标、WXYZ 四元数、对数尺度、logit 透明度和 sRGB SH DC。移动优化按图像网格、深度分层、透明度和投影占面积排序。原 PLY 独立保留。浏览器使用固定版本 Spark 读取压缩 PLY，并在 Worker 生成多级细节。
+- `backend/app/assets.py` 读取 SHARP 的 RDF 坐标、WXYZ 四元数、对数尺度、logit 透明度和 sRGB SH DC。移动优化按图像网格、深度分层、透明度和投影占面积排序。高清压缩版保留全部通过校验的高斯。原 PLY 独立保留，已有场景可由 `python -m backend.app.upgrade_quality` 从保存的原始 PLY 生成高清资产。浏览器使用固定版本 Spark 读取压缩 PLY，默认预览走全量数据和扩展精度位置路径，AR 由 Worker 生成和选择多级细节。
 - Uvicorn 分别监听 Mac 回环地址和选定的局域网 IPv4。配对凭据通过二维码的 URL 片段传入，再交换为 Secure SameSite HttpOnly Cookie。上传、场景和详细诊断需要配对。证书下载端口专门提供公开根证书或安装描述文件。路径由 UUID 和固定资产名称隔离。
 
 ## 浏览器相机、定位和交互

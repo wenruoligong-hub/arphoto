@@ -22,7 +22,7 @@ from starlette.datastructures import UploadFile
 from starlette.formparsers import MultiPartException, MultiPartParser
 from starlette.requests import ClientDisconnect
 
-from .config import ASSET_TYPES, ROOT, checkpoint, data_root, upload_limit
+from .config import ASSET_TYPES, OPTIONAL_ASSET_TYPES, ROOT, checkpoint, data_root, upload_limit
 from .images import InvalidImage, check_image
 from .jobs import JobStore
 
@@ -200,7 +200,9 @@ def create_app(root=None, start_worker=True):
         return job
 
     def manifest(job_id: str):
-        return {name: f"/api/scenes/{job_id}/asset/{name}" for name in ASSET_TYPES}
+        names = (*ASSET_TYPES, *(name for name in OPTIONAL_ASSET_TYPES
+                                 if (store.outputs / job_id / name).is_file()))
+        return {name: f"/api/scenes/{job_id}/asset/{name}" for name in names}
 
     def scene_info(job):
         return {**job, "assets": manifest(job["id"]), "metadata": store.metadata(job["id"])}
@@ -242,9 +244,11 @@ def create_app(root=None, start_worker=True):
     @app.get("/api/scenes/{job_id}/asset/{name}")
     def asset(job_id: UUID, name: str):
         require_scene(job_id)
-        if name not in ASSET_TYPES:
+        media_type = ASSET_TYPES.get(name) or OPTIONAL_ASSET_TYPES.get(name)
+        path = store.outputs / job_id.hex / name
+        if not media_type or not path.is_file():
             raise HTTPException(404, "未知资产。")
-        return FileResponse(store.outputs / job_id.hex / name, media_type=ASSET_TYPES[name],
+        return FileResponse(path, media_type=media_type,
                             headers={"Cache-Control": "private, no-store"})
 
     @app.get("/", include_in_schema=False)

@@ -1,5 +1,5 @@
 import './style.css'
-import { api, ApiError, pair, savedScene, upload, type Job, type Scene } from './api'
+import { api, ApiError, pair, savedScene, sceneAsset, upload, type Job, type Scene } from './api'
 import { InteractionStateMachine } from './state-machine'
 import type { Studio } from './studio'
 import { capacity, el, jsonDownload, megabytes, number, paintIcons, recordingCapability, seconds, toast } from './ui'
@@ -115,7 +115,8 @@ function renderLibrary() {
     const title = document.createElement('strong')
     title.textContent = scene.title
     const info = document.createElement('small')
-    info.textContent = `${lastScene === scene.id ? '上次打开 · ' : ''}${megabytes(scene.metadata.mobile_bytes)}`
+    const asset = sceneAsset(scene, 'detail')
+    info.textContent = `${lastScene === scene.id ? '上次打开 · ' : ''}${asset.label} · ${megabytes(asset.bytes)}`
     content.append(title,info)
     button.append(img,content)
     button.addEventListener('click', () => { void open(scene) })
@@ -142,8 +143,11 @@ function showJob(job: Job) {
   el('job-cancel').hidden = !running
   el('job-open').hidden = job.stage !== 'completed' || !resultScene
   el('job-title').textContent = job.title
-  const info = resultScene && job.id === resultScene.id && job.stage === 'completed'
-    ? `${job.cached ? '命中缓存 · ' : ''}${megabytes(resultScene.metadata.mobile_bytes)} · ${seconds(resultScene.metadata.total_seconds)} · ${number.format(resultScene.metadata.mobile_gaussians)} 高斯` : ''
+  let info = ''
+  if (resultScene && job.id === resultScene.id && job.stage === 'completed') {
+    const asset = sceneAsset(resultScene, 'detail')
+    info = `${job.cached ? '命中缓存 · ' : ''}${asset.label} · ${megabytes(asset.bytes)} · ${seconds(resultScene.metadata.total_seconds)} · ${number.format(asset.splats)} 高斯`
+  }
   el('job-stage').textContent = [jobLabel[job.stage] || job.stage, job.error || info || job.device?.toUpperCase()].filter(Boolean).join(' · ')
 }
 

@@ -5,6 +5,7 @@ ROOT = Path(__file__).resolve().parents[2]
 CHECKPOINT_NAME = "sharp_2572gikvuh.pt"
 SHARP_REVISION = "aed6527499ef91cba3b54c18d49a870f25947190"
 PIPELINE_VERSION = f"sharp:{SHARP_REVISION}:mobile-v1"
+DETAIL_ASSET = "detail.compressed.ply"
 ASSET_TYPES = {
     "original.ply": "application/octet-stream",
     "mobile.compressed.ply": "application/octet-stream",
@@ -12,6 +13,7 @@ ASSET_TYPES = {
     "photo.jpg": "image/jpeg",
     "metadata.json": "application/json",
 }
+OPTIONAL_ASSET_TYPES = {DETAIL_ASSET: "application/octet-stream"}
 
 
 def data_root():

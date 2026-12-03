@@ -10,8 +10,8 @@
 - 完成一次正常的浏览器回归检查。HTTP、HTTPS、WebGL 恢复、真实推理、手部视频夹具、定位丢失及复位均有对应测试。
 - 二次 bootstrap 已完成，并正确复用权重、任务结果和证书。
 
-## 续接
+## 高清版
 
-- 完整复测和桌面 AR 10 分钟测试正在执行，见 `logs/final-test.log`。10 分钟诊断文件成功后应位于 `logs/chrome-ar-endurance.json`。
-- 最新待核验结果采用同一服务的桌面 WebKit 手机布局与合成测试视频。真机请按 README 安装 CA、配对、授权后置镜头，再运行 `/diagnostics`。
-- 运行 `scripts/doctor.sh` 确认服务存活。将最终测试数值追加到 `TEST_REPORT.md`，保留用户数据和生成资产于忽略目录。
+- 已有三个场景已从原始 PLY 补齐高清压缩资产。默认三维预览使用扩展精度位置和全量高斯，AR 自动从最高细节预算开始。调试面板可选「高清 · 全量」。
+- 上一版本的 Mac Chrome 600 秒 AR 测试视频稳定运行，桌面 WebKit 已完成对应的三维渲染预检。真机请按 README 连接和授权后运行 `/diagnostics`。
+- 高清版截图、浏览器诊断、服务检查与验证日志位于 `logs/`，指标见 `TEST_REPORT.md`。

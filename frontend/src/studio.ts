@@ -1,4 +1,4 @@
-import type { Scene } from './api'
+import { sceneAsset, type Scene, type SceneAsset } from './api'
 import { CameraManager } from './camera'
 import { HandTrackingManager } from './gestures'
 import { InteractionStateMachine, SpatialInteraction } from './interaction'
@@ -99,13 +99,20 @@ export class Studio {
     this.updateButtons()
     this.states.to('SCENE_READY')
     el('studio-title').textContent = scene.title
-    el('studio-details').textContent = `${number.format(scene.metadata.mobile_gaussians)} 高斯 · ${megabytes(scene.metadata.mobile_bytes)}`
+    this.showAsset(sceneAsset(scene, 'detail'))
     if (!this.frameId) this.frameId = requestAnimationFrame(this.frame)
-    if (this.view.mesh && this.view.current?.id === scene.id && this.view.isMobileAsset) return
+    if (this.view.mesh && this.view.current?.id === scene.id && this.view.asset?.kind !== 'original') {
+      this.showAsset(this.view.asset)
+      return
+    }
     await this.load(scene)
   }
 
-  private async load(scene: Scene, original = false) {
+  private showAsset(asset: ReturnType<typeof sceneAsset> | undefined) {
+    if (asset) el('studio-details').textContent = `${asset.label} · ${number.format(asset.splats)} 高斯 · ${megabytes(asset.bytes)}`
+  }
+
+  private async load(scene: Scene, preference: SceneAsset = 'detail') {
     const id = ++this.loadId
     this.needsGpuSample = true
     this.gpuSample = false
@@ -115,14 +122,20 @@ export class Studio {
     el<HTMLButtonElement>('open-ar').disabled = true
     el<HTMLButtonElement>('use-original').disabled = true
     try {
-      await this.view.load(scene, original, ratio => {
+      const progress = (ratio?: number) => {
         if (id !== this.loadId) return
         if (ratio !== undefined && ratio < 1) this.message(`正在下载高斯模型 · ${Math.round(ratio*100)}%`)
         else this.message('正在初始化高斯渲染…')
-      })
+      }
+      try {
+        await this.view.load(scene, preference, progress)
+      } catch (error) {
+        if (id !== this.loadId || sceneAsset(scene, preference).kind !== 'detail') throw error
+        this.log('高清场景读取失败，已改用移动版。', false)
+        await this.view.load(scene, 'mobile', progress)
+      }
       if (id !== this.loadId) return
-      if (original) el('studio-details').textContent = `${number.format(scene.metadata.gaussians)} 高斯 · ${megabytes(scene.metadata.original_bytes)}`
-      else el('studio-details').textContent = `${number.format(scene.metadata.mobile_gaussians)} 高斯 · ${megabytes(scene.metadata.mobile_bytes)}`
+      this.showAsset(this.view.asset)
       this.message('')
     } catch (error) {
       if (id !== this.loadId) return
@@ -134,7 +147,7 @@ export class Studio {
         el<HTMLButtonElement>('open-ar').disabled = !this.view.mesh
         const toggle = el<HTMLButtonElement>('use-original')
         toggle.disabled = false
-        toggle.textContent = this.view.isMobileAsset ? '加载原始 PLY' : '使用移动版'
+        toggle.textContent = this.view.asset?.kind !== 'original' ? '加载原始 PLY' : `使用${sceneAsset(scene, 'detail').label}`
       }
     }
   }
@@ -200,6 +213,7 @@ export class Studio {
     close.title = ar ? '退出 AR' : '退出预览'
     el('preview-actions').hidden = el('preview-help').hidden = ar
     el('ar-controls').hidden = el('tracking-status').hidden = !ar
+    this.applyQuality()
   }
 
   private message(message: string) { el('stage-message').textContent = message }
@@ -221,7 +235,11 @@ export class Studio {
 
   private applyQuality() {
     const level = this.quality.current
-    this.view.setQuality(level.dpr, level.lod)
+    const ar = this.state === 'ar'
+    const choice = this.quality.selection
+    const useLod = this.contextError || (ar ? choice !== 'high' : choice === 'low' || choice === 'medium')
+    const dpr = !ar && !useLod ? 2.4 : level.dpr
+    this.view.setQuality(dpr, level.lod, level.renderScale, useLod)
     this.hands.rate = level.hands
     this.tracking.processingWidth = level.trackSize
     this.tracking.rate = level.trackHz
@@ -268,7 +286,7 @@ export class Studio {
       if (!this.glError) this.log(String(error))
       this.glError = true
     }
-    if (this.quality.frame(now, ar ? this.hands.runtimeMs : 0)) this.applyQuality()
+    if (this.quality.frame(now, ar ? this.hands.runtimeMs : 0, ar)) this.applyQuality()
     if (ar && this.recorder.active && this.recorder.elapsed > TERMINATE_RECORDING_AFTER) void this.stopRecording()
     if (now - this.lastDisplay >= 250) this.refresh(now)
   }
@@ -335,7 +353,7 @@ export class Studio {
     const stats = this.quality.stats
     const k = this.tracking.calibration
     const pose = this.tracking.getCameraPose()
-    const scene = this.scene?.metadata
+    const asset = this.view.asset
     const endurance = this.endurance && {
       elapsed: Math.round(((this.endurance.finished ?? performance.now())-this.endurance.start)/1000),
       frames: stats.frameCount - this.endurance.frames,
@@ -372,8 +390,8 @@ export class Studio {
       viewport: [this.view.width,this.view.height], pixelRatio: this.view.dpr, quality: this.quality.current.name,
       rendering: { ...stats, longTasks: PerformanceObserver.supportedEntryTypes?.includes('longtask') ? stats.longTasks : 'unavailable',
         activeSplats: Number.isFinite(this.view.activeSplats) ? this.view.activeSplats : 0,
-        sourceSplats: scene ? this.view.isMobileAsset ? scene.mobile_gaussians : scene.gaussians : 0,
-        assetBytes: scene ? this.view.isMobileAsset ? scene.mobile_bytes : scene.original_bytes : 0,
+        sourceSplats: asset?.splats ?? 0, assetBytes: asset?.bytes ?? 0, asset: asset?.kind ?? 'unavailable',
+        lodEnabled: this.view.lodEnabled,
         firstFrame: this.view.firstRender, shaderError: this.glError, sampledNonTransparent: this.gpuSample,
         diameter: this.interaction.diameter, reveal: this.interaction.reveal, fieldStrength: this.view.effects.fieldStrength, position: this.interaction.position.toArray(),
         splatRotation: this.interaction.rotation.toArray(), contextLost: this.view.lost,
@@ -491,7 +509,7 @@ export class Studio {
       el('debug-message').textContent = '已切回 ArUco 定位卡。请确认黑色方框的实际边长。'
     })
     el('use-original').addEventListener('click', () => {
-      if (this.scene) void this.load(this.scene,this.view.isMobileAsset).catch(() => {})
+      if (this.scene) void this.load(this.scene,this.view.asset?.kind === 'original' ? 'detail' : 'original').catch(() => {})
     })
     el('endurance').addEventListener('click', () => {
       if (this.state !== 'ar') { el('debug-message').textContent = '请先开启 AR。'; return }

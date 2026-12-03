@@ -1,6 +1,6 @@
 import * as THREE from 'three'
 import { SparkRenderer, SplatMesh } from '@sparkjsdev/spark'
-import type { Scene } from './api'
+import { sceneAsset, type Scene, type SceneAsset } from './api'
 import { SplatEffects } from './effects'
 import { cover, projection, type Intrinsics, type Pose } from './geometry'
 
@@ -25,10 +25,13 @@ export class SplatSceneManager {
   lost = false
   firstRender = false
   private loadIndex = 0
-  private desiredOriginal = false
+  private desiredAsset: SceneAsset = 'detail'
+  private useLod = false
+  private lodRenderScale = .76
+  private previewTravel = .155
   private pending?: SplatMesh
-  private dprCap = 1.15
-  private lod = 250_000
+  private dprCap = 2.4
+  private lod = 800_000
   private readonly resizeObserver: ResizeObserver
   private readonly previewOffset = new THREE.Vector3()
   private readonly previewTarget = new THREE.Vector3()
@@ -59,7 +62,7 @@ export class SplatSceneManager {
   private createRenderer() {
     const renderer = new THREE.WebGLRenderer({ canvas: this.canvas, alpha: true, antialias: false, powerPreference: 'high-performance' })
     renderer.setClearColor(0x000000, 0)
-    const spark = new SparkRenderer({ renderer, enableLod: true, lodSplatCount: this.lod,
+    const spark = new SparkRenderer({ renderer, enableLod: true, lodSplatCount: this.lod, lodRenderScale: this.lodRenderScale,
       minSortIntervalMs: 22, maxStdDev: Math.sqrt(7), sortRadial: false })
     return { renderer, spark }
   }
@@ -83,7 +86,7 @@ export class SplatSceneManager {
       this.stage.add(spark)
       this.lost = false
       this.resize()
-      if (scene) void this.load(scene, this.desiredOriginal).then(() => this.contextChange(false),
+      if (scene) void this.load(scene, this.desiredAsset).then(() => this.contextChange(false),
         error => this.report(String(error)))
       else this.contextChange(false)
     } catch (error) {
@@ -91,10 +94,17 @@ export class SplatSceneManager {
     }
   }
 
-  setQuality(dpr: number, lod: number) {
+  setQuality(dpr: number, lod: number, lodRenderScale: number, useLod: boolean) {
     this.dprCap = dpr
     this.lod = lod
+    this.lodRenderScale = lodRenderScale
     this.spark.lodSplatCount = lod
+    this.spark.lodRenderScale = lodRenderScale
+    if (this.useLod !== useLod) {
+      this.useLod = useLod
+      if (this.mesh) this.mesh.enableLod = useLod
+      if (this.pending) this.pending.enableLod = useLod
+    }
     this.resize()
   }
 
@@ -109,18 +119,22 @@ export class SplatSceneManager {
     this.renderer.setSize(width, height, false)
   }
 
-  async load(scene: Scene, original = false, progress?: (ratio?: number) => void) {
+  async load(scene: Scene, preference: SceneAsset = 'detail', progress?: (ratio?: number) => void) {
     const loadIndex = ++this.loadIndex
     this.current = scene
-    this.desiredOriginal = original
+    const asset = sceneAsset(scene, preference)
+    this.desiredAsset = asset.kind
     const meta = scene.metadata
     const [minimum, maximum] = meta.display_bounds
     this.focus.set(meta.center[0], meta.center[1], minimum[2] + .20*(maximum[2]-minimum[2]))
     this.fit.fromArray(maximum).sub(new THREE.Vector3().fromArray(minimum))
     this.extent = Math.max(this.fit.x, this.fit.y, this.fit.z*.68, .005)
+    // Allow strong nearby foreground detail to set the safe novel-view baseline.
+    this.previewTravel = Math.min(.155, Math.max(.05, minimum[2]) * .23 / this.extent)
     const mesh = new SplatMesh({
-      url: scene.assets[original ? 'original.ply' : 'mobile.compressed.ply'],
-      lod: true, lodAbove: 25_000, nonLod: false, raycastable: false,
+      url: asset.url,
+      lod: true, lodAbove: 25_000, nonLod: true, enableLod: this.useLod,
+      extSplats: asset.kind !== 'mobile', raycastable: false,
       objectModifier: this.effects.modifier,
       onProgress: event => progress?.(event.total > 0 ? event.loaded / event.total : undefined),
     })
@@ -171,7 +185,7 @@ export class SplatSceneManager {
     this.object.scale.setScalar(1/this.extent)
     this.object.visible = true
     this.shadow.visible = false
-    this.previewOffset.set(yaw, pitch, 0)
+    this.previewOffset.set(yaw, pitch, 0).multiplyScalar(this.previewTravel / .155)
     this.camera.position.copy(this.previewHome).add(this.previewOffset)
     this.previewTarget.copy(this.previewHome)
     this.previewTarget.z -= Math.max(this.previewHome.z, .8)
@@ -198,7 +212,8 @@ export class SplatSceneManager {
 
   get gl() { return this.renderer.getContext() }
   get activeSplats() { return (this.spark.geometry as THREE.InstancedBufferGeometry).instanceCount }
-  get isMobileAsset() { return !this.desiredOriginal }
+  get asset() { return this.current && sceneAsset(this.current, this.desiredAsset) }
+  get lodEnabled() { return this.useLod }
   get loading() { return !!this.pending }
 
   dispose() {

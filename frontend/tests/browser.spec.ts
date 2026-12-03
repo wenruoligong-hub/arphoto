@@ -48,7 +48,10 @@ test('pair, responsive home, real compressed PLY, drag parallax, marker and diag
   expect(after.equals(before)).toBe(false)
   const data = await diagnostics(page)
   expect(data.rendering.shaderError).toBe(false)
-  expect(data.rendering.sourceSplats).toBe(550000)
+  expect(data.rendering.sourceSplats).toBe(1179648)
+  expect(data.rendering.asset).toBe('detail')
+  expect(data.rendering.lodEnabled).toBe(false)
+  expect(data.rendering.activeSplats).toBeGreaterThan(1100000)
   expect(data.webgl).toContain('WebGL 2')
   writeFileSync(output(`${testInfo.project.name}-preview.json`),JSON.stringify(data,null,2))
   await page.screenshot({ path: output(`${testInfo.project.name}-preview.png`) })
@@ -84,6 +87,7 @@ test('uncompressed original PLY and restoring a lost WebGL context', async ({ pa
   await page.getByRole('button',{ name:'加载原始 PLY' }).click()
   await expect.poll(async () => (await diagnostics(page)).rendering?.sampledNonTransparent, { timeout:65_000 }).toBe(true)
   expect((await diagnostics(page)).rendering.sourceSplats).toBe(1179648)
+  expect((await diagnostics(page)).rendering.asset).toBe('original')
   const extension = await page.evaluate(() => {
     const canvas = document.getElementById('gl') as HTMLCanvasElement
     const ext = canvas.getContext('webgl2')?.getExtension('WEBGL_lose_context')
@@ -188,6 +192,17 @@ test('test camera video drives real marker, MediaPipe, GPU interaction and compo
   await expect.poll(async () => (await diagnostics(page)).hand?.maxLandmarks,{ timeout:30_000 }).toBe(21)
   const start = await diagnostics(page)
   expect(start.hand.gesture).not.toBe('FIST')
+  expect(start.rendering.lodEnabled).toBe(true)
+  expect(start.rendering.asset).toBe('detail')
+  await page.getByRole('button',{ name:'调试面板',exact:true }).click()
+  await page.locator('#quality').selectOption('high')
+  await expect.poll(async () => {
+    const { rendering } = await diagnostics(page)
+    return !rendering.lodEnabled && rendering.activeSplats > 1100000
+  }).toBe(true)
+  await page.locator('#quality').selectOption('auto')
+  await expect.poll(async () => (await diagnostics(page)).rendering.lodEnabled).toBe(true)
+  await page.getByRole('button',{ name:'调试面板',exact:true }).click()
   expect(start.tracking.frames).toBeGreaterThan(0)
   expect(start.tracking.position[2]).toBeGreaterThan(.3)
   expect(start.tracking.errorPx).toBeLessThan(4)
