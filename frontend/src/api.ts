@@ -8,11 +8,12 @@ export type Metadata = {
   display_bounds: [[number,number,number], [number,number,number]];
   center: [number,number,number]; mobile_gaussians: number; gaussians: number;
   original_bytes: number; mobile_bytes: number; detail_gaussians?: number; detail_bytes?: number; total_seconds: number;
+  roam_gaussians?: number; roam_bytes?: number;
   inference_seconds: number; device: string
 }
 export type Scene = Job & {
   assets: Record<'photo.jpg'|'thumbnail.webp'|'original.ply'|'mobile.compressed.ply'|'metadata.json', string>
-    & { 'detail.compressed.ply'?: string }
+    & { 'detail.compressed.ply'?: string; 'roam-v1.compressed.ply'?: string }
   metadata: Metadata
 }
 

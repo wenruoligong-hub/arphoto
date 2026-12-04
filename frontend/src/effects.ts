@@ -12,13 +12,14 @@ export class SplatEffects {
   private readonly edge = dyno.dynoFloat(0)
   private readonly compact = dyno.dynoFloat(.60)
   private readonly framing = dyno.dynoVec2(new Vector2())
+  private readonly borderPadding = dyno.dynoFloat(0)
   get fieldStrength() { return this.strength.value }
   readonly modifier = new dyno.Dyno({
     inTypes: { gsplat: dyno.Gsplat, reveal: 'float', focus: 'vec3', hand: 'vec3',
-      radius: 'float', strength: 'float', visibility: 'float', fieldTime: 'float', edge: 'float', compact: 'float', framing: 'vec2' },
+      radius: 'float', strength: 'float', visibility: 'float', fieldTime: 'float', edge: 'float', compact: 'float', framing: 'vec2', borderPadding:'float' },
     outTypes: { gsplat: dyno.Gsplat },
     inputs: { reveal: this.reveal, focus: this.focus, hand: this.hand,
-      radius: this.radius, strength: this.strength, visibility: this.visibility, fieldTime: this.fieldTime, edge: this.edge, compact: this.compact, framing:this.framing },
+      radius: this.radius, strength: this.strength, visibility: this.visibility, fieldTime: this.fieldTime, edge: this.edge, compact: this.compact, framing:this.framing, borderPadding:this.borderPadding },
     globals: () => [`
       float spatialRandom(uint n) {
         n ^= n >> 16u;
@@ -61,19 +62,22 @@ export class SplatEffects {
         vec2 border = abs(source.xy * ${inputs.framing} / max(0.001,source.z));
         float edge = max(border.x,border.y);
         float corners = length(border);
-        ${outputs.gsplat}.rgba.a *= (1.0 - smoothstep(0.43,0.53,edge)) * (1.0 - smoothstep(0.58,0.72,corners));
+        float pad = ${inputs.borderPadding};
+        ${outputs.gsplat}.rgba.a *= (1.0 - smoothstep(0.43+pad,0.53+pad,edge)) * (1.0 - smoothstep(0.58+pad,0.72+pad,corners));
       }
       ${outputs.gsplat}.rgba.a *= ${inputs.visibility};
     `),
   })
 
-  update(focus: Vector3, hand: Vector3, radius: number, strength: number, reveal: number, visibility: number, time: number, edge = 0, compact = .60, framing?: Vector2) {
+  update(focus: Vector3, hand: Vector3, radius: number, strength: number, reveal: number, visibility: number, time: number, edge = 0, compact = .60, framing?: Vector2, borderPadding = 0) {
     const changed = Math.abs(this.reveal.value-reveal) > 1e-5 || Math.abs(this.visibility.value-visibility) > 2e-4
       || Math.abs(this.edge.value-edge) > 1e-5 || this.compact.value !== compact || strength > 0 || this.strength.value > 0
       || this.framing.value.x !== (framing?.x ?? 0) || this.framing.value.y !== (framing?.y ?? 0)
+      || this.borderPadding.value !== borderPadding
     this.edge.value = edge
     this.compact.value = compact
     this.framing.value.set(framing?.x ?? 0,framing?.y ?? 0)
+    this.borderPadding.value=borderPadding
     this.focus.value.copy(focus)
     this.hand.value.copy(hand)
     this.radius.value = Math.max(.001, radius)

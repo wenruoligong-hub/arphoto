@@ -5,7 +5,8 @@ from tempfile import TemporaryDirectory
 import numpy as np
 from plyfile import PlyData, PlyElement
 
-from .config import DETAIL_ASSET, ROOT
+from .config import DETAIL_ASSET, ROAM_ASSET, ROOT
+from .roam import support_points
 
 POSITION = ("x", "y", "z")
 COLOR = ("f_dc_0", "f_dc_1", "f_dc_2")
@@ -75,6 +76,20 @@ def build_detail_asset(source: Path, destination: Path):
     return {"detail_gaussians": len(indexes), "detail_bytes": byte_count}
 
 
+def write_roam_asset(vertices, xyz, visible, destination, focal_px, size):
+    added = support_points(xyz, visible, destination / "photo.jpg", focal_px, size, vertices.dtype)
+    if not len(added):
+        return {}
+    count = write_compressed(destination / ROAM_ASSET, added, np.arange(len(added)),
+                             added["opacity"], columns(added, ROTATION), np.ones(len(added)))
+    return {"roam_gaussians": len(added), "roam_bytes": count}
+
+
+def build_roam_asset(source: Path, destination: Path, focal_px: float, size: tuple[int, int]):
+    vertices, xyz, _, _, _, logits, valid = read_gaussians(source)
+    return write_roam_asset(vertices, xyz, valid & (logits >= -.6), destination, focal_px, size)
+
+
 def optimize(source: Path, destination: Path, focal_px: float, size: tuple[int, int],
              budget=550_000):
     vertices, xyz, scale, quaternion, norms, logits, valid = read_gaussians(source)
@@ -113,6 +128,7 @@ def optimize(source: Path, destination: Path, focal_px: float, size: tuple[int, 
     detail_indexes = np.flatnonzero(valid)
     detail_bytes = write_compressed(destination / DETAIL_ASSET,
                                      vertices, detail_indexes, logits, quaternion, norms)
+    roam = write_roam_asset(vertices, xyz, valid & (logits >= -.6), destination, focal_px, size)
 
     bounds = np.percentile(xyz[visible], [8, 92], axis=0)
     center = np.median(xyz[visible], axis=0)
@@ -123,6 +139,7 @@ def optimize(source: Path, destination: Path, focal_px: float, size: tuple[int, 
         "invalid_gaussians": int((~valid).sum()),
         "original_bytes": source.stat().st_size, "mobile_bytes": mobile_bytes,
         "detail_gaussians": len(detail_indexes), "detail_bytes": detail_bytes,
+        **roam,
         "bounds": [full.min(axis=0).tolist(), full.max(axis=0).tolist()],
         "display_bounds": bounds.tolist(), "center": center.tolist(),
         "coordinates": "OpenCV RDF; rotate pi about X for Three.js RUB",

@@ -81,6 +81,7 @@ export class Studio {
       } else {
         this.log('WebGL 已恢复，重新载入高斯模型。')
         this.message('')
+        void this.loadRoamSupport()
       }
     })
     const gl = this.view.gl
@@ -143,6 +144,15 @@ export class Studio {
     }
   }
 
+  private async loadRoamSupport() {
+    if (!this.photoMode || !this.scene) return
+    const generation=this.modeChange
+    try { await this.view.loadRoamSupport(this.scene) }
+    catch {
+      if (generation === this.modeChange) this.log('漫游补洞层加载失败，继续使用原始模型。',false)
+    }
+  }
+
   private async load(scene: Scene, preference: SceneAsset = 'detail') {
     const id = ++this.loadId
     this.needsGpuSample = true
@@ -168,6 +178,7 @@ export class Studio {
       if (id !== this.loadId) return
       this.showAsset(this.view.asset)
       this.message('')
+      void this.loadRoamSupport()
     } catch (error) {
       if (id !== this.loadId) return
       this.message('高斯模型读取失败。请返回场景库重试。')
@@ -229,6 +240,7 @@ export class Studio {
     if (generation !== this.modeChange) return
     this.cameraMode = this.video.videoWidth ? '已启动' : this.cameraMode
     void this.syncPhotoAsset()
+    void this.loadRoamSupport()
   }
 
   openDebug() { el('debug').hidden = false }

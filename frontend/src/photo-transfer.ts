@@ -1,4 +1,4 @@
-import { Vector2 } from 'three'
+import { Quaternion, Vector2 } from 'three'
 import { CameraMotion } from './camera-motion'
 import { cover, videoToNdc, type Intrinsics, type Point } from './geometry'
 import type { HandSample } from './gestures'
@@ -20,6 +20,8 @@ export class PhotoTransfer {
   private readonly handMatte=new HandMatte()
   private anchorLocked=false
   private placed=false
+  private readonly placedOrientation=new Quaternion()
+  private novelView=false
 
   constructor(private readonly view: SplatSceneManager, photo: HTMLImageElement) {
     this.particles=new PhotoParticles(photo)
@@ -33,6 +35,8 @@ export class PhotoTransfer {
     this.shot.reset()
     this.anchorLocked=false
     this.placed=false
+    this.novelView=false
+    this.view.showRoamSupport(false)
     this.motion.reset()
     this.handMatte.reset()
     this.view.object.visible=false
@@ -76,9 +80,15 @@ export class PhotoTransfer {
     view.camera.updateMatrixWorld(true)
     if (!this.placed && view.mesh) {
       view.placeInView(viewCenter,k)
+      this.placedOrientation.copy(view.camera.quaternion)
       this.placed=true
     }
     if (!visible || !view.current) return
+    if (!this.novelView && shot.phase === 'placed' && (this.motion.offset.lengthSq()>.055**2 ||
+      this.placedOrientation.angleTo(view.camera.quaternion)>.115)) {
+      this.novelView=true
+    }
+    view.showRoamSupport(this.novelView)
     const {image_size:[width,height],focal_px:focal}=view.current.metadata
     this.framing.set(focal/width,focal/height)
     if (view.effects.update(view.focus,view.localHand,1,0,reveal,
@@ -89,6 +99,7 @@ export class PhotoTransfer {
     return { phase:this.shot.phase, photoLocked:this.photoLocked,
       tip:this.shot.tip, visibleHands:this.handMatte.count, position:this.placed ? this.view.object.position.toArray() : undefined,
       cameraOffset:this.motion.offset.toArray(), motionFrames:this.motion.frames, motionInliers:this.motion.inliers, motionExecution:this.motion.execution,
+      roamSupport:this.view.roamSupport,
       particles:this.particles.points.visible ? this.particles.points.geometry.getAttribute('position').count : 0 }
   }
 

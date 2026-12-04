@@ -115,6 +115,7 @@ test(`camera-only photo AR renders and records separately from an ordinary photo
   await page.goto(`/#pair=${code}`)
   await expect(page.locator('#connection')).toHaveAttribute('data-link-state','online')
   const scene=(await (await page.request.get('/api/scenes')).json()).find((item:{demo:boolean})=>item.demo)
+  expect(scene.metadata.roam_gaussians).toBeGreaterThan(1000)
   await page.evaluate(photo=>{
     ;(window as any).photoFeed=photo
   },scene.assets['photo.jpg'])
@@ -190,6 +191,8 @@ test(`camera-only photo AR renders and records separately from an ordinary photo
     await expect.poll(async ()=>(await diagnostics()).photoTransfer.visibleHands).toBe(0)
   }
   const data=await diagnostics()
+  await expect.poll(async ()=>(await diagnostics()).photoTransfer.roamSupport.ready).toBe(true)
+  expect(data.photoTransfer.roamSupport.active).toBe(false)
   expect(data.rendering.shaderError).toBe(false)
   expect(data.rendering.lodEnabled).toBe(false)
   const anchor=data.photoTransfer.position
@@ -232,7 +235,9 @@ test(`camera-only photo AR renders and records separately from an ordinary photo
   await page.evaluate(()=>{ (window as any).moveAt=performance.now() })
   await expect.poll(async ()=>Math.hypot(...(await diagnostics()).photoTransfer.cameraOffset)).toBeGreaterThan(.095)
   expect((await diagnostics()).photoTransfer.position).toEqual(anchor)
-  expect((await diagnostics()).rendering.depthSortRequests).toBe(sortsBeforeMove)
+  await expect.poll(async ()=>(await diagnostics()).photoTransfer.roamSupport.active).toBe(true)
+  await expect.poll(async ()=>(await diagnostics()).rendering.activeSplats).toBe(1179648+scene.metadata.roam_gaussians)
+  expect((await diagnostics()).rendering.depthSortRequests).toBeLessThanOrEqual(sortsBeforeMove+1)
   await page.waitForFunction(()=>performance.now()-(window as any).moveAt>1450)
   expect(await clip(.25,.48)).not.toEqual(sceneOpened)
   const palm={x:480,y:245}
@@ -303,6 +308,7 @@ test(`camera-only photo AR renders and records separately from an ordinary photo
   await page.getByRole('button',{name:'关闭',exact:true}).click()
   await page.getByRole('button',{name:'重置锚点'}).click()
   await expect.poll(async ()=>(await diagnostics()).photoTransfer?.phase).toBe('ready')
+  expect((await diagnostics()).photoTransfer.roamSupport.active).toBe(false)
   await expect(page.locator('#tracking-status')).toHaveText('寻找展示照片')
   await page.evaluate(()=>{ (window as any).sourcePhotoHidden=false })
   await expect(page.locator('#tracking-status')).toHaveText('照片已识别')

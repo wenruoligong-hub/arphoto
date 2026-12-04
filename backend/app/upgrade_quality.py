@@ -1,12 +1,12 @@
-"""Publish full-detail assets for existing scenes using only their saved PLY."""
+"""Publish full-detail and roaming assets for existing local scenes."""
 import argparse
 import fcntl
 import json
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 
-from .assets import build_detail_asset
-from .config import DETAIL_ASSET, data_root
+from .assets import build_detail_asset, build_roam_asset
+from .config import DETAIL_ASSET, ROAM_ASSET, data_root
 from .jobs import JobStore
 
 
@@ -14,11 +14,18 @@ def upgrade_scene(directory: Path):
     metadata = directory / "metadata.json"
     detail = directory / DETAIL_ASSET
     previous = json.loads(metadata.read_text())
-    if (previous.get("detail_gaussians", 0) > 0 and detail.is_file()
+    source = directory / "original.ply"
+    values = {}
+    if not (previous.get("detail_gaussians", 0) > 0 and detail.is_file()
             and detail.stat().st_size == previous.get("detail_bytes")):
+        values.update(build_detail_asset(source, directory))
+    roam = directory / ROAM_ASSET
+    if not (previous.get("roam_gaussians", 0) > 0 and roam.is_file()
+            and roam.stat().st_size == previous.get("roam_bytes")):
+        values.update(build_roam_asset(source, directory, previous["focal_px"], tuple(previous["image_size"])))
+    if not values:
         return None
 
-    values = build_detail_asset(directory / "original.ply", directory)
     with NamedTemporaryFile(dir=directory, mode="w", delete=False) as output:
         path = Path(output.name)
         json.dump({**previous, **values}, output, indent=2, allow_nan=False)

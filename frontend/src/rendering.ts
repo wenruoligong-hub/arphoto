@@ -4,6 +4,14 @@ import { sceneAsset, type Scene, type SceneAsset } from './api'
 import { SplatEffects } from './effects'
 import { cover, projection, type Intrinsics, type Point, type Pose } from './geometry'
 
+class DepthOrder {
+  readonly camera=new THREE.PerspectiveCamera()
+  readonly direction=new THREE.Vector3()
+  mesh?: SplatMesh
+  version=-1
+  busy?: SparkRenderer
+}
+
 export class SplatSceneManager {
   readonly camera = new THREE.PerspectiveCamera(50, 1, .02, 100)
   readonly stage = new THREE.Scene()
@@ -31,16 +39,19 @@ export class SplatSceneManager {
   private rasterBlur=.30
   private staticDepthSort=false
   private sizedRenderer?: THREE.WebGLRenderer
-  private readonly sortCamera=new THREE.PerspectiveCamera()
   private readonly sortDirection=new THREE.Vector3()
-  private readonly sortedDirection=new THREE.Vector3()
-  private sortedMesh?: SplatMesh
-  private sortedVersion=-1
-  private sortInFlight?: SparkRenderer
+  private readonly primaryOrder=new DepthOrder()
+  private readonly backingOrder=new DepthOrder()
   sortRequests=0
   private lodRenderScale = .76
   private previewTravel = .155
   private pending?: SplatMesh
+  private support?: SplatMesh
+  private supportSpark?: SparkRenderer
+  private readonly supportStage=new THREE.Scene()
+  private readonly supportObject=new THREE.Group()
+  private pendingSupport?: SplatMesh
+  private wantSupport=false
   private dprCap = 2.4
   private lod = 800_000
   private readonly resizeObserver: ResizeObserver
@@ -55,6 +66,8 @@ export class SplatSceneManager {
     this.renderer = renderer
     this.spark = spark
     this.stage.add(this.object, spark)
+    this.supportObject.matrixAutoUpdate=false
+    this.supportStage.add(this.supportObject)
     this.shadow = new THREE.Mesh(new THREE.PlaneGeometry(1, 1), new THREE.ShaderMaterial({
       transparent: true, depthWrite: false,
       uniforms: { opacity: { value: 0 } },
@@ -118,7 +131,7 @@ export class SplatSceneManager {
       this.staticDepthSort=sharp
       this.spark.autoUpdate=!sharp
       this.spark.visible=true
-      this.sortedMesh=undefined
+      this.primaryOrder.mesh=undefined
     }
     if (this.useLod !== useLod) {
       this.useLod = useLod
@@ -189,12 +202,50 @@ export class SplatSceneManager {
       this.mesh.dispose()
     }
     this.mesh = undefined
+    if (this.support) { this.supportObject.remove(this.support); this.support.dispose() }
+    if (this.supportSpark) { this.supportStage.remove(this.supportSpark); this.supportSpark.dispose() }
+    this.supportSpark=undefined
+    this.backingOrder.mesh=undefined
+    this.support=this.pendingSupport=undefined
+    if (clear) this.wantSupport=false
     this.loadedAsset = undefined
     this.pending = undefined
     this.bounds = undefined
     this.firstRender = false
     if (clear) this.current = undefined
   }
+
+  async loadRoamSupport(scene: Scene) {
+    const url=scene.assets['roam-v1.compressed.ply']
+    if (!url || !scene.metadata.roam_gaussians || this.current?.id !== scene.id || this.support || this.pendingSupport) return
+    const effects=new SplatEffects()
+    const {image_size:[width,height],focal_px:focal}=scene.metadata
+    effects.update(this.focus,this.localHand,1,0,1,1,0,0,.60,new THREE.Vector2(focal/width,focal/height),.075)
+    const support=new SplatMesh({url,lod:false,enableLod:false,extSplats:true,raycastable:false,objectModifier:effects.modifier})
+    this.pendingSupport=support
+    try {
+      await support.initialized
+      if (this.pendingSupport !== support || this.lost) { support.dispose(); return }
+      support.quaternion.set(1,0,0,0)
+      support.position.set(-this.focus.x,this.focus.y,this.focus.z)
+      support.visible=this.wantSupport
+      this.supportObject.add(support)
+      this.support=support
+    } catch (error) {
+      support.dispose()
+      throw error
+    } finally {
+      if (this.pendingSupport === support) this.pendingSupport=undefined
+    }
+  }
+
+  showRoamSupport(visible: boolean) {
+    if (!visible && this.wantSupport) this.backingOrder.mesh=undefined
+    this.wantSupport=visible
+    if (this.support) this.support.visible=visible
+  }
+
+  get roamSupport() { return { ready:!!this.support, active:!!this.support?.visible } }
 
   preview(yaw: number, pitch: number, zoom: number) {
     if (!this.current || !this.mesh) return
@@ -247,39 +298,61 @@ export class SplatSceneManager {
 
   draw() {
     if (this.lost) return
-    if (this.staticDepthSort) this.updateDepthOrder()
-    this.renderer.render(this.stage, this.camera)
+    if (this.staticDepthSort) this.updateDepthOrder(this.spark,this.stage,this.object.visible ? this.mesh : undefined,this.primaryOrder)
+    const support=this.object.visible && this.support?.visible ? this.support : undefined
+    const autoClear=this.renderer.autoClear
+    if (support) {
+      if (!this.supportSpark) {
+        this.supportSpark=new SparkRenderer({renderer:this.renderer,autoUpdate:false,enableLod:false,enableDriveLod:false,
+          minSortIntervalMs:22,maxStdDev:Math.sqrt(7),blurAmount:.15,sortRadial:false})
+        this.supportStage.add(this.supportSpark)
+      }
+      this.object.updateMatrix()
+      this.supportObject.matrix.copy(this.object.matrix)
+      this.supportObject.matrixWorldNeedsUpdate=true
+      this.updateDepthOrder(this.supportSpark,this.supportStage,support,this.backingOrder)
+    }
+    try {
+      if (support) {
+        // Put the inferred background below the original scene, so it only appears through gaps.
+        this.renderer.render(this.supportStage,this.camera)
+        this.renderer.autoClear=false
+      }
+      this.renderer.render(this.stage, this.camera)
+    } finally { this.renderer.autoClear=autoClear }
     if (this.mesh && this.object.visible && (this.spark.geometry as THREE.InstancedBufferGeometry).instanceCount > 0) this.firstRender = true
   }
 
-  private updateDepthOrder() {
-    const spark=this.spark
-    const mesh=this.object.visible ? this.mesh : undefined
+  private updateDepthOrder(spark: SparkRenderer, stage: THREE.Scene, mesh: SplatMesh | undefined, order: DepthOrder) {
     spark.visible=!!mesh
-    if (!mesh) { this.sortedMesh=undefined; return }
-    if (this.sortInFlight === spark || spark.sorting) return
+    if (!mesh) { order.mesh=undefined; return }
+    if (order.busy === spark || spark.sorting) return
     this.camera.getWorldDirection(this.sortDirection)
     // With view-depth sorting, camera translation adds the same constant to every depth.
     // Project the live camera every frame while reusing its order until the direction or geometry changes.
-    if (this.sortedMesh === mesh && this.sortedVersion === mesh.version && this.sortedDirection.dot(this.sortDirection)>.99975) return
-    this.sortCamera.copy(this.camera,false)
-    this.sortCamera.updateMatrixWorld(true)
-    this.stage.updateMatrixWorld(true)
-    this.sortInFlight=spark
+    if (order.mesh === mesh && order.version === mesh.version && order.direction.dot(this.sortDirection)>.99975) return
+    order.camera.copy(this.camera,false)
+    order.camera.updateMatrixWorld(true)
+    stage.updateMatrixWorld(true)
+    order.busy=spark
     this.sortRequests++
-    const update=spark.update({scene:this.stage,camera:this.sortCamera})
-    this.sortedMesh=mesh
-    this.sortedVersion=mesh.version
-    this.sortedDirection.copy(this.sortDirection)
+    const update=spark.update({scene:stage,camera:order.camera})
+    order.mesh=mesh
+    order.version=mesh.version
+    order.direction.copy(this.sortDirection)
     void update.catch(error=>{
-      if (this.spark === spark && !this.lost) this.report(String(error))
+      if ((this.spark === spark || this.supportSpark === spark) && !this.lost) this.report(String(error))
     }).finally(()=>{
-      if (this.sortInFlight === spark) this.sortInFlight=undefined
+      if (order.busy === spark) order.busy=undefined
     })
   }
 
   get gl() { return this.renderer.getContext() }
-  get activeSplats() { return (this.spark.geometry as THREE.InstancedBufferGeometry).instanceCount }
+  get activeSplats() {
+    const primary=(this.spark.geometry as THREE.InstancedBufferGeometry).instanceCount
+    const support=this.object.visible && this.support?.visible ? this.supportSpark?.activeSplats ?? 0 : 0
+    return primary+support
+  }
   get asset() { return this.loadedAsset }
   get lodEnabled() { return this.useLod }
   get loading() { return !!this.pending }
