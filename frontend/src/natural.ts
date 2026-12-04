@@ -79,7 +79,7 @@ export class NaturalFeatureTracker {
   }
 
   set(image: ImageData) {
-    const features = this.extract(gray(image),[1,.78,.61,.47,.36],200)
+    const features = this.extract(gray(image),[1,.78,.61,.47,.36,.28],200)
     if (features.points.length < 48) throw new Error('参考图纹理不足，请换一张纹理丰富的平面照片。')
     this.reference = { width:image.width,height:image.height,features }
     return features.points.length

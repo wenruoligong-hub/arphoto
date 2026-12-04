@@ -38,7 +38,7 @@ export class Studio {
   private photoMode=false
   private transfer?: PhotoTransfer
   private photoError=''
-  private naturalPhotoFeatures?: number
+  private photoReady = false
   private normalMarkerSize=.15
   private loadId = 0
   private modeChange = 0
@@ -69,7 +69,7 @@ export class Studio {
   private glError = false
 
   constructor(private readonly states: InteractionStateMachine, private readonly onClose: (report: object) => void,
-              private readonly exportReport: () => void, private readonly mobileOrigin?: string) {
+              private readonly exportReport: () => void) {
     this.view = new SplatSceneManager(this.canvas, message => this.log(message), lost => {
       this.contextError = lost
       this.needsGpuSample = true
@@ -125,7 +125,7 @@ export class Studio {
     this.glError = false
     this.view.unload()
     this.message('正在读取并解码高斯模型…')
-    el<HTMLButtonElement>('open-ar').disabled = el<HTMLButtonElement>('photo-setup').disabled = true
+    el<HTMLButtonElement>('open-ar').disabled = el<HTMLButtonElement>('photo-ar').disabled = true
     el<HTMLButtonElement>('use-original').disabled = true
     try {
       const progress = (ratio?: number) => {
@@ -150,7 +150,7 @@ export class Studio {
       throw error
     } finally {
       if (id === this.loadId) {
-        el<HTMLButtonElement>('open-ar').disabled = el<HTMLButtonElement>('photo-setup').disabled = !this.view.mesh
+        el<HTMLButtonElement>('open-ar').disabled = el<HTMLButtonElement>('photo-ar').disabled = !this.view.mesh
         const toggle = el<HTMLButtonElement>('use-original')
         toggle.disabled = false
         toggle.textContent = this.view.asset?.kind !== 'original' ? '加载原始 PLY' : `使用${sceneAsset(scene, 'detail').label}`
@@ -164,7 +164,7 @@ export class Studio {
     this.state = 'ar'
     this.photoMode=photoMode
     this.photoError=''
-    this.naturalPhotoFeatures=undefined
+    this.photoReady = false
     this.view.object.visible=false
     this.states.to('AR_INITIALIZING')
     this.root.dataset.mode = 'ar'
@@ -192,10 +192,10 @@ export class Studio {
         await photo.decode()
         if (generation !== this.modeChange) return
         this.transfer=new PhotoTransfer(this.view,photo)
-        const features=await this.tracking.setPhotoReference(photo)
-        if (generation === this.modeChange) this.naturalPhotoFeatures=features
-      } catch {
-        if (generation === this.modeChange) this.photoError='参考照片加载失败。请返回预览重新打开。'
+        await this.tracking.setPhotoReference(photo)
+        if (generation === this.modeChange) this.photoReady = true
+      } catch (error) {
+        if (generation === this.modeChange) this.photoError=(error as Error).message || '参考照片加载失败。'
       }
     }
     await camera
@@ -405,10 +405,10 @@ export class Studio {
   private photoHint() {
     if (this.photoError) return this.photoError
     if (!this.video.videoWidth) return '等待摄像头画面'
-    if (this.naturalPhotoFeatures === undefined) return '正在准备参考照片'
+    if (!this.photoReady) return '正在准备参考照片'
     const transfer=this.transfer
     if (!transfer?.photoLocked) {
-      return this.naturalPhotoFeatures > 0 ? '对准展示手机，拍到整张照片' : '请在展示手机上点「显示辅助标记」'
+      return this.tracking.naturalError || '在另一部手机的相册打开原图，再对准整张照片'
     }
     switch (transfer.shot.phase) {
       case 'ready': return '在照片旁捏合拇指和食指，也可轻点照片附近'
@@ -486,28 +486,7 @@ export class Studio {
   private bind() {
     el('close-studio').addEventListener('click', () => this.exit())
     el('open-ar').addEventListener('click', () => { void this.openAR() })
-    const photoSetup=el<HTMLDialogElement>('photo-setup-dialog')
-    const displayLink=el<HTMLAnchorElement>('photo-display-link')
-    el('photo-setup').addEventListener('click', () => {
-      if (!this.scene || !this.view.mesh) return
-      const path=new URL('/display',location.href)
-      path.searchParams.set('scene',this.scene.id)
-      displayLink.href=path.href
-      photoSetup.showModal()
-    })
-    el('photo-close').addEventListener('click', () => photoSetup.close())
-    el('photo-start').addEventListener('click', () => {
-      photoSetup.close()
-      void this.openAR(true)
-    })
-    el('photo-share-link').addEventListener('click', () => {
-      const current=new URL(displayLink.href)
-      const link=new URL(current.pathname+current.search,this.mobileOrigin || current.origin).href
-      const copy=()=>navigator.clipboard?.writeText(link).then(()=>toast('展示链接已复制'),()=>toast(link)) ?? toast(link)
-      if (navigator.share) void navigator.share({ title:'Spatial Photo 展示照片',url:link })
-        .catch(error=> { if (error.name !== 'AbortError') void copy() })
-      else void copy()
-    })
+    el('photo-ar').addEventListener('click', () => { void this.openAR(true) })
     el('preview-reset').addEventListener('click', () => this.resetPreview())
     el('camera-back').addEventListener('click', () => this.exit())
     el('camera-retry').addEventListener('click', () => {

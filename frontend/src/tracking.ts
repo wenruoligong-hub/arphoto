@@ -1,7 +1,8 @@
 import { Euler, Quaternion, Vector3 } from 'three'
 import { AR } from 'js-aruco2'
 import { intrinsics, makePoseEstimator, type Intrinsics, type Pose } from './geometry'
-import { PHOTO_TAG_ID, photoFromHelper, usablePhoto, type Quad } from './photo-geometry'
+import type { NaturalFeatureTracker } from './natural'
+import { usablePhoto, type Quad } from './photo-geometry'
 
 export type TrackingState = 'TRACKING' | 'LIMITED' | 'LOST' | 'RELOCALIZING'
 export interface TrackingProvider {
@@ -13,8 +14,8 @@ export interface TrackingProvider {
   getConfidence(): number
   reset(): void
 }
-export function trackingState(age: number, relocalizing: boolean): TrackingState {
-  return age > 480 ? 'LOST' : age > 145 ? 'LIMITED' : relocalizing ? 'RELOCALIZING' : 'TRACKING'
+export function trackingState(age: number, relocalizing: boolean, limited = 145, lost = 480): TrackingState {
+  return age > lost ? 'LOST' : age > limited ? 'LIMITED' : relocalizing ? 'RELOCALIZING' : 'TRACKING'
 }
 
 type MarkerFrame = {
@@ -99,7 +100,9 @@ export class MarkerTrackingProvider implements TrackingProvider {
   private naturalFactor = 1
   naturalError?: string
   mode: 'aruco' | 'natural' | 'photo' = 'aruco'
-  private photoAspect = 1
+  private photoSource?: ImageData
+  private photoTracker?: NaturalFeatureTracker
+  private photoFallback?: Promise<number>
   private photoQuad?: Quad
   private photoSeen = -Infinity
   inliers: number | undefined
@@ -166,6 +169,9 @@ export class MarkerTrackingProvider implements TrackingProvider {
     this.templateWait?.reject(new Error('设备无法启动自然图像 Worker。'))
     this.templateWait = undefined
     if (this.mode !== 'photo') this.useMarker()
+    else if (this.photoSource) void this.startPhotoFallback(this.photoSource).catch(error => {
+      if (this.enabled && this.mode === 'photo') this.naturalError = (error as Error).message
+    })
   }
 
   stop() {
@@ -199,7 +205,7 @@ export class MarkerTrackingProvider implements TrackingProvider {
       photo.src = url
       await photo.decode()
       if (!worker || worker !== this.worker) throw new Error('请先开启 AR。此模式需要可用的视觉 Worker。')
-      const count = await this.prepareTemplate(photo,worker)
+      const count = await this.prepareTemplate(this.referencePixels(photo),worker)
       this.naturalFactor = Math.min(photo.naturalWidth,photo.naturalHeight)/photo.naturalWidth
       this.mode = 'natural'
       this.naturalError = undefined
@@ -211,22 +217,35 @@ export class MarkerTrackingProvider implements TrackingProvider {
   }
 
   async setPhotoReference(photo: HTMLImageElement) {
-    this.photoAspect = photo.naturalHeight/photo.naturalWidth
-    this.naturalFactor = Math.min(1,this.photoAspect)
+    const source = this.referencePixels(photo)
+    this.photoSource = source
+    this.naturalFactor = Math.min(1,photo.naturalHeight/photo.naturalWidth)
     this.mode = 'photo'
     this.naturalError = undefined
     this.reset()
-    const worker = this.worker
-    if (!worker) return 0
+    if (!this.worker) return this.startPhotoFallback(source)
     try {
-      return await this.prepareTemplate(photo,worker)
+      // Retain the original pixels for main-thread tracking if the worker stops.
+      const copy = new ImageData(new Uint8ClampedArray(source.data),source.width,source.height)
+      return await this.prepareTemplate(copy,this.worker)
     } catch (error) {
-      if (this.mode === 'photo') this.naturalError = (error as Error).message
-      return 0
+      if (this.photoSource === source && !this.worker && this.enabled) return this.startPhotoFallback(source)
+      throw error
     }
   }
 
-  private prepareTemplate(photo: HTMLImageElement, worker: Worker) {
+  private startPhotoFallback(source: ImageData) {
+    return this.photoFallback ??= import('./natural').then(({ NaturalFeatureTracker }) => {
+      if (this.photoSource !== source) throw new Error('本次 AR 会话已结束。')
+      const tracker = new NaturalFeatureTracker()
+      const count = tracker.set(source)
+      this.photoTracker = tracker
+      this.naturalError = undefined
+      return count
+    })
+  }
+
+  private referencePixels(photo: HTMLImageElement) {
     const scale = Math.min(1,480 / Math.max(photo.naturalWidth,photo.naturalHeight))
     const canvas = document.createElement('canvas')
     canvas.width = Math.round(photo.naturalWidth*scale)
@@ -234,7 +253,10 @@ export class MarkerTrackingProvider implements TrackingProvider {
     if (Math.min(canvas.width,canvas.height) < 110) throw new Error('参考图的较短边至少需要 110 像素。')
     const context = canvas.getContext('2d')!
     context.drawImage(photo,0,0,canvas.width,canvas.height)
-    const image = context.getImageData(0,0,canvas.width,canvas.height)
+    return context.getImageData(0,0,canvas.width,canvas.height)
+  }
+
+  private prepareTemplate(image: ImageData, worker: Worker) {
     const request = ++this.templateId
     return new Promise<number>((resolve,reject) => {
       const timer = window.setTimeout(() => {
@@ -248,12 +270,16 @@ export class MarkerTrackingProvider implements TrackingProvider {
     })
   }
 
+  private get lossThreshold() { return this.mode === 'photo' ? 850 : 480 }
+  private get limitedThreshold() { return this.mode === 'photo' ? 260 : 145 }
+
   getPhotoQuad() {
-    return this.time-this.photoSeen <= 420 ? this.photoQuad : undefined
+    return this.time-this.photoSeen <= this.lossThreshold ? this.photoQuad : undefined
   }
 
   useMarker() {
     this.mode = 'aruco'
+    this.photoSource = this.photoTracker = this.photoFallback = undefined
     this.naturalFactor = 1
     this.reset()
   }
@@ -276,16 +302,21 @@ export class MarkerTrackingProvider implements TrackingProvider {
     const delta = Math.min(.1, Math.max(.001, (now - this.lastFrame) / 1000))
     this.lastFrame = now
     const age = now - this.lastDetection
-    this.phase = trackingState(age, now - this.reacquiredAt < 280)
-    if (this.visual && this.raw && age < 480) {
+    const recentlyRelocked = now - this.reacquiredAt < 280
+    this.phase = trackingState(age,recentlyRelocked,this.limitedThreshold,this.lossThreshold)
+    if (this.visual && this.raw && age < this.lossThreshold) {
       this.visual.position.lerp(this.raw.position, 1 - Math.exp(-delta / this.positionTau))
       this.visual.orientation.slerp(this.raw.orientation, 1 - Math.exp(-delta / this.rotationTau))
     }
     if (this.sample !== undefined && now - this.sample > 1100) this.disableWorker()
-    if (this.sample !== undefined || now - this.lastCapture < 1000 / (this.mode === 'aruco' ? this.rate : Math.min(this.rate,15)) || video.currentTime === this.lastVideoTime) return
+    const rate = this.mode === 'aruco' ? this.rate : Math.min(this.rate,this.worker ? 15 : 9)
+    if (this.sample !== undefined || now - this.lastCapture < 1000 / rate || video.currentTime === this.lastVideoTime) return
+    if (this.mode === 'photo' && !this.worker && !this.photoTracker) return
     this.lastVideoTime = video.currentTime
     this.lastCapture = now
-    const processingScale = Math.min(1, this.processingWidth / Math.max(width, height))
+    // Keep small screen photos large enough for feature matching even at low render quality.
+    const processingWidth = this.mode === 'photo' ? Math.max(this.processingWidth,640) : this.processingWidth
+    const processingScale = Math.min(1, processingWidth / Math.max(width, height))
     const dw = Math.round(width * processingScale), dh = Math.round(height * processingScale)
     if (dw !== this.previousWidth || dh !== this.previousHeight) {
       this.canvas.width = this.previousWidth = dw
@@ -295,20 +326,24 @@ export class MarkerTrackingProvider implements TrackingProvider {
     const image = this.context.getImageData(0, 0, dw, dh)
     if (this.worker) {
       this.sample = now
-      this.worker.postMessage({ type:'frame', image, timestamp: now, sequence: this.sequence, mode:this.mode, heightOverWidth:this.photoAspect }, [image.data.buffer])
+      this.worker.postMessage({ type:'frame', image, timestamp: now, sequence: this.sequence, mode:this.mode }, [image.data.buffer])
       return
     }
-    this.detector ??= new AR.Detector({ dictionaryName: 'ARUCO_MIP_36h12', maxHammingDistance: 2 })
     const start = performance.now()
-    const marker = this.detector.detect(image).find(item => item.id === (this.mode === 'photo' ? PHOTO_TAG_ID : 42))
-    const mapped = marker && this.mode === 'photo' ? photoFromHelper(marker.corners as Quad,this.photoAspect) : undefined
-    this.accept({ marker: mapped ? { ...marker!, corners:mapped.square } : this.mode === 'photo' ? undefined : marker,
-      photo:mapped?.photo, width:dw, height:dh, timestamp:now, sequence:this.sequence, elapsed:performance.now()-start })
+    const match = this.mode === 'photo' ? this.photoTracker?.detect(image) : undefined
+    let marker: Marker | undefined
+    if (match) marker = { id:42,corners:match.corners }
+    if (this.mode === 'aruco') {
+      this.detector ??= new AR.Detector({ dictionaryName: 'ARUCO_MIP_36h12', maxHammingDistance: 2 })
+      marker = this.detector.detect(image).find(item => item.id === 42)
+    }
+    this.accept({ marker, photo:match?.photo, inliers:match?.inliers, featureQuality:match?.quality,
+      width:dw, height:dh, timestamp:now, sequence:this.sequence, elapsed:performance.now()-start })
   }
   private lastCapture = -Infinity
 
   private accept({ marker, width, height, timestamp, sequence, elapsed, featureQuality, inliers, photo }: MarkerFrame) {
-    if (!this.enabled || sequence !== this.sequence || this.time - timestamp > 350) return
+    if (!this.enabled || sequence !== this.sequence || this.time - timestamp > (this.mode === 'photo' ? 550 : 350)) return
     this.runtimeMs = elapsed
     if (!marker) return
     const k = this.calibration
@@ -316,8 +351,10 @@ export class MarkerTrackingProvider implements TrackingProvider {
     const shortest = Math.min(...corners.map((p,i) => Math.hypot(p.x-corners[(i+1)%4].x, p.y-corners[(i+1)%4].y)))
     if (shortest < 23 * k.width / width) return
     const pose = this.estimator(corners, this.raw)
-    if (!pose || pose.error > Math.max(4, shortest * .035)) return
-    const stale = timestamp - this.lastDetection > 480
+    // Photo corners are extrapolated from interior feature matches, so allow more error than a detected tag edge.
+    const maxRelativeError = this.mode === 'photo' ? .07 : .035
+    if (!pose || pose.error > Math.max(4, shortest * maxRelativeError)) return
+    const stale = timestamp - this.lastDetection > this.lossThreshold
     if (!stale && this.raw && (pose.position.distanceTo(this.raw.position) > .56
       || pose.orientation.angleTo(this.raw.orientation) > 1.0)) return
     this.lastCorners = corners
@@ -356,7 +393,8 @@ export class MarkerTrackingProvider implements TrackingProvider {
   getTrackingState() { return this.phase }
   getConfidence() {
     const age = this.time - this.lastDetection
-    return this.phase === 'LOST' ? 0 : this.confidence * (age > 145 ? Math.max(.1, 1 - (age - 145)/335) : 1)
+    const limited = this.limitedThreshold
+    return this.phase === 'LOST' ? 0 : this.confidence * (age > limited ? Math.max(.1, 1 - (age - limited)/(this.lossThreshold-limited)) : 1)
   }
   getCameraPose() {
     if (!this.visual) return

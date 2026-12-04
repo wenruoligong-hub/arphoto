@@ -186,7 +186,6 @@ body[data-page="display"] .topbar { display: none; }
 .display-content { width: min(94vw, calc((100dvh - 88px) / var(--display-ratio, 1)));
   display: flex; flex-direction: column; align-items: center; }
 #display-photo { width: 100%; height: auto; display: block; }
-#display-tag { width: 50%; height: auto; display: block; margin-top: 4%; }
 #display-status { padding: 1.2rem; text-align: center; }
 .display-actions { position: fixed; z-index: 1; bottom: max(10px, env(safe-area-inset-bottom)); left: 50%;
   transform: translateX(-50%); display: flex; gap: 8px; }

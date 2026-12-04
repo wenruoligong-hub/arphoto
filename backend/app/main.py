@@ -132,7 +132,6 @@ def create_app(root=None, start_worker=True):
             "max_upload_bytes": upload_limit(), "single_job": True,
             "model": "Apple SHARP", "checkpoint_available": checkpoint().is_file(),
             "tracking": ["aruco", "orb-planar-experimental", "photo-transfer"], "asset_format": "compressed-ply",
-            "mobile_origin": os.environ.get("SPATIAL_MOBILE_ORIGIN"),
         }
 
     @app.get("/api/diagnostics")

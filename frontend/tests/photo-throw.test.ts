@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { photoFromHelper, photoHomography, photoPoint, type Quad } from '../src/photo-geometry'
+import { photoHomography, type Quad } from '../src/photo-geometry'
 import { GATHER_MS, LAUNCH_MS, PhotoThrow, type ThrowHand } from '../src/photo-throw'
 
 const quad: Quad=[{x:.24,y:.27},{x:.57,y:.27},{x:.57,y:.63},{x:.24,y:.63}]
@@ -7,17 +7,13 @@ const hand=(time: number,x: number,y: number,gesture: ThrowHand['gesture'],ident
   ({time,point:{x,y},gesture,identity})
 
 describe('two-phone photographs',()=>{
-  it('maps perspective and the known helper tag back to all four photo corners',()=>{
+  it('projects the photo texture onto all four photographed corners',()=>{
     const photo: Quad=[{x:103,y:73},{x:345,y:91},{x:336,y:228},{x:117,y:213}]
     const projection=photoHomography(photo)!
-    const aspect=.65
-    const top=1+(.04+.05)/aspect, bottom=top+.4/aspect
-    const tag: Quad=[photoPoint(projection,.3,top),photoPoint(projection,.7,top),
-      photoPoint(projection,.7,bottom),photoPoint(projection,.3,bottom)]
-    const resolved=photoFromHelper(tag,aspect)!
-    for (let i=0;i<4;i++) {
-      expect(resolved.photo[i].x).toBeCloseTo(photo[i].x,6)
-      expect(resolved.photo[i].y).toBeCloseTo(photo[i].y,6)
+    for (const [i,[u,v]] of [[0,0],[1,0],[1,1],[0,1]].entries()) {
+      const w=1+projection.u[2]*u+projection.v[2]*v
+      expect((projection.origin[0]+u*projection.u[0]+v*projection.v[0])/w).toBeCloseTo(photo[i].x,6)
+      expect((projection.origin[1]+u*projection.u[1]+v*projection.v[1])/w).toBeCloseTo(photo[i].y,6)
     }
   })
 

@@ -97,12 +97,10 @@
   <main id="display-page" class="photo-display" hidden>
     <div class="display-content" id="display-content" hidden>
       <img id="display-photo" alt="展示给拍摄手机的照片">
-      <img id="display-tag" src="/markers/aruco-61.svg" alt="照片辅助定位标记" hidden>
     </div>
     <p id="display-status" role="status">正在打开展示照片…</p>
     <div class="display-actions">
       <a href="/" class="button subtle">返回</a>
-      <button id="display-helper" class="button subtle" type="button" aria-pressed="false" hidden>显示辅助标记</button>
       <button id="display-pair" class="button primary" type="button" hidden>连接 Mac</button>
     </div>
   </main>
@@ -119,7 +117,7 @@
     <div class="studio-status"><output id="tracking-status" hidden></output><p id="stage-message" role="status"></p></div>
     <div class="preview-help" id="preview-help">拖动改变视角 · 双指缩放</div>
     <div class="studio-actions" id="preview-actions">
-      <button type="button" class="button subtle" id="photo-setup">双机拍摄</button>
+      <button type="button" class="button subtle" id="photo-ar">照片 AR</button>
       <button type="button" class="button subtle" id="preview-reset"><span data-icon="reset"></span> 复位</button>
       <button type="button" class="button primary" id="open-ar"><span data-icon="camera"></span> 开启 AR</button>
     </div>
@@ -157,16 +155,6 @@
     </aside>
   </section>
 
-  <dialog id="photo-setup-dialog" class="panel">
-    <h2>双机拍摄</h2>
-    <p>让展示手机打开这张照片，再用拍摄手机同时对准照片和手。也可以在展示手机的相册全屏打开同一张照片。</p>
-    <div class="job-actions">
-      <a id="photo-display-link" class="button subtle" href="/display">用本机展示</a>
-      <button id="photo-share-link" class="button subtle" type="button">分享展示链接</button>
-      <button id="photo-start" class="button primary" type="button">用本机拍摄</button>
-      <button id="photo-close" class="button subtle" type="button">关闭</button>
-    </div>
-  </dialog>
   <dialog id="pair-dialog" class="panel">
     <form id="pair-form">
       <h2>连接你的 Mac</h2>

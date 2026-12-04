@@ -15,7 +15,6 @@ let studio: Studio | undefined
 let scenes: Scene[] = []
 let maxBytes = 30*1024*1024
 let paired = false
-let mobileOrigin: string | undefined
 let activeJob: Job | undefined
 let uploading: AbortController | undefined
 let localPhoto: string | undefined
@@ -52,9 +51,8 @@ async function connect(code?: string) {
       await pair(code)
       if (pairDialog.open) pairDialog.close()
     }
-    const info = await api<{ max_upload_bytes: number; mobile_origin?: string }>('capabilities')
+    const info = await api<{ max_upload_bytes: number }>('capabilities')
     maxBytes = info.max_upload_bytes
-    mobileOrigin = info.mobile_origin
     el('upload-formats').textContent = `JPG · PNG · WebP · HEIC/HEIF　/　最多 ${Math.round(maxBytes/1024/1024)} MB`
     paired = true
     connectionState('online','已连接 Mac')
@@ -254,7 +252,7 @@ async function open(scene: Scene, diagnostic = false) {
       studio ??= new Studio(states, report => {
         cachedReport = report as Record<string, unknown>
         if (page === 'diagnostics') renderDiagnostics()
-      }, exportReport, mobileOrigin)
+      }, exportReport)
     }
     await studio.open(scene, diagnostic)
     if (version !== openVersion) return
