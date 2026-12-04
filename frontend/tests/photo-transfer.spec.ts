@@ -20,6 +20,13 @@ test(`camera-only photo AR renders and records separately from an ordinary photo
   const errors:string[]=[]
   page.on('pageerror',error=>errors.push(error.message))
   await page.addInitScript(({ useWorker })=>{
+    const handOutline=[
+      [480,224],[452,202],[438,176],[427,162],[415,158],
+      [457,162],[449,135],[445,117],[443,104],
+      [475,153],[474,121],[473,102],[472,88],
+      [494,155],[498,130],[500,115],[503,101],
+      [514,168],[524,147],[532,133],[537,120],
+    ]
     Object.defineProperty(DeviceOrientationEvent,'requestPermission',{value:async ()=>{
       ;(window as any).orientationRequests=((window as any).orientationRequests ?? 0)+1
       return useWorker ? 'granted' : 'denied'
@@ -40,9 +47,12 @@ test(`camera-only photo AR renders and records separately from an ordinary photo
             const offset=(window as any).fingersPinched ? .002 : .046
             landmarks[4].x-=offset
             landmarks[8].x+=offset
-            const handedness=[[{categoryName:'Right',displayName:'Right',score:1,index:0}]]
+            const foreground=(window as any).foregroundHand
+            const poses=foreground ? [handOutline.map(([x,y])=>({x:x/960,y:y/540,z:0,visibility:1}))]
+              : (window as any).removeHand ? [] : [landmarks]
+            const handedness=poses.map(()=>[{categoryName:'Right',displayName:'Right',score:1,index:0}])
             queueMicrotask(()=>this.dispatchEvent(new MessageEvent('message',{data:{
-              type:'result',time,elapsed:1,result:{landmarks:[landmarks],handedness},
+              type:'result',time,elapsed:1,result:{landmarks:poses,handedness},
             }})))
           }
         }
@@ -65,6 +75,20 @@ test(`camera-only photo AR renders and records separately from an ordinary photo
           ctx.drawImage(img,x,y,w,h)
         }
         ctx.fillStyle='#384354'; ctx.fillRect(815,90,80,380)
+        if ((window as any).foregroundHand) {
+          ctx.fillStyle=ctx.strokeStyle='#ed9d71'
+          ctx.lineWidth=18
+          ctx.lineCap='round'
+          for (const start of [1,5,9,13,17]) {
+            ctx.beginPath()
+            ctx.moveTo(...handOutline[start] as [number,number])
+            for (const joint of handOutline.slice(start+1,start+4)) ctx.lineTo(...joint as [number,number])
+            ctx.stroke()
+          }
+          ctx.beginPath()
+          ctx.ellipse(483,192,33,34,-.25,0,2*Math.PI)
+          ctx.fill()
+        }
       }
       draw()
       const stream=canvas.captureStream(30)
@@ -98,13 +122,14 @@ test(`camera-only photo AR renders and records separately from an ordinary photo
   },{alpha,beta})
   if (useWorker) await rotate(15,82)
 
-  const rawPhoto=()=>page.locator('#camera').evaluate((video,sample)=>{
+  const rawCamera=(point: {x:number;y:number})=>page.locator('#camera').evaluate((video,sample)=>{
     const canvas=document.createElement('canvas')
     canvas.width=canvas.height=1
     const ctx=canvas.getContext('2d')!
     ctx.drawImage(video as HTMLVideoElement,sample.x,sample.y,1,1,0,0,1,1)
     return Array.from(ctx.getImageData(0,0,1,1).data)
-  },photoSample)
+  },point)
+  const rawPhoto=()=>rawCamera(photoSample)
   const original=await rawPhoto()
   await page.getByRole('button',{name:'开始录制'}).click()
   const region=(await page.locator('#gl').boundingBox())!
@@ -181,8 +206,62 @@ test(`camera-only photo AR renders and records separately from an ordinary photo
   }
   expect(await clip(.15,.33)).not.toEqual(upperOpened)
   expect(await clip(.54,.30)).toEqual(lowerBefore)
+  const palm={x:480,y:190}
+  const cameraPoint=(point: {x:number;y:number})=>({
+    x:region.x+(region.width-960*scale)/2+point.x*scale,
+    y:region.y+(region.height-540*scale)/2+point.y*scale,
+  })
+  if (useWorker) {
+    const compositePixel=async (point: {x:number;y:number})=>{
+      const position=cameraPoint(point)
+      const png=await page.screenshot({clip:{x:Math.round(position.x),y:Math.round(position.y),width:1,height:1}})
+      return page.evaluate(async bytes=>{
+        const img=new Image()
+        img.src='data:image/png;base64,'+bytes
+        await img.decode()
+        const ctx=document.createElement('canvas').getContext('2d')!
+        ctx.drawImage(img,0,0)
+        return Array.from(ctx.getImageData(0,0,1,1).data)
+      },png.toString('base64'))
+    }
+    const unobstructed=await rawCamera(palm)
+    await page.evaluate(()=>{ (window as any).foregroundHand=true })
+    await expect.poll(async ()=>(await diagnostics()).photoTransfer.visibleHands).toBe(1)
+    await expect.poll(()=>rawCamera(palm)).not.toEqual(unobstructed)
+    await expect.poll(()=>compositePixel(palm)).toEqual(await rawCamera(palm))
+    const besideHand={x:551,y:180}
+    expect(await compositePixel(besideHand)).not.toEqual(await rawCamera(besideHand))
+    await page.screenshot({path: new URL('logs/photo-transfer-hand-overlay.png',root).pathname})
+    await page.evaluate(()=>{
+      ;(window as any).foregroundHand=false
+      ;(window as any).removeHand=true
+    })
+    await expect.poll(async ()=>(await diagnostics()).photoTransfer.visibleHands).toBe(0)
+    expect(await compositePixel(palm)).not.toEqual(await rawCamera(palm))
+    await page.evaluate(()=>{ (window as any).foregroundHand=true })
+    await expect.poll(async ()=>(await diagnostics()).photoTransfer.visibleHands).toBe(1)
+    const frames=(await diagnostics()).record.capturedFrames
+    await expect.poll(async ()=>(await diagnostics()).record.capturedFrames).toBeGreaterThan(frames+14)
+  }
   await page.getByRole('button',{name:'停止录制'}).click()
   await expect(page.getByRole('heading',{name:'录制完成'})).toBeVisible()
+  if (useWorker) {
+    const color=await page.locator('#record-preview').evaluate(async (node,{point,width,height})=>{
+      const video=node as HTMLVideoElement
+      if (video.readyState<1) await new Promise<void>(resolve=>video.addEventListener('loadedmetadata',()=>resolve(),{once:true}))
+      const scale=Math.max(video.videoWidth/width,video.videoHeight/height)
+      const x=Math.round((video.videoWidth-width*scale)/2+point.x*scale)
+      const y=Math.round((video.videoHeight-height*scale)/2+point.y*scale)
+      const seeked=new Promise<void>(resolve=>video.addEventListener('seeked',()=>resolve(),{once:true}))
+      video.currentTime=video.duration-.2
+      await seeked
+      const ctx=document.createElement('canvas').getContext('2d')!
+      ctx.drawImage(video,x,y,1,1,0,0,1,1)
+      return Array.from(ctx.getImageData(0,0,1,1).data).slice(0,3)
+    },{point:cameraPoint(palm),width:region.width,height:region.height})
+    const sourceColor=await rawCamera(palm)
+    expect(color.reduce((difference,value,i)=>difference+Math.abs(value-sourceColor[i]),0)).toBeLessThan(28)
+  }
   const [download]=await Promise.all([
     page.waitForEvent('download'), page.getByRole('link',{name:'下载',exact:true}).click(),
   ])

@@ -1,6 +1,7 @@
 import { Euler, MathUtils, Quaternion, Vector2, Vector3 } from 'three'
 import { cover, videoToNdc, type Intrinsics, type Point } from './geometry'
 import type { HandSample } from './gestures'
+import { HandMatte } from './hand-matte'
 import { usablePhoto, type Quad } from './photo-geometry'
 import { PhotoParticles } from './photo-particles'
 import { PhotoThrow } from './photo-throw'
@@ -18,13 +19,14 @@ export class PhotoTransfer {
   private readonly targetAngles=new Vector3()
   private readonly touchOffset=new Vector2()
   private readonly particles: PhotoParticles
+  private readonly handMatte=new HandMatte()
   private anchorLocked=false
   private viewReference?: Quaternion
   upperHalf=false
 
   constructor(private readonly view: SplatSceneManager, photo: HTMLImageElement) {
     this.particles=new PhotoParticles(photo)
-    view.stage.add(this.particles.points)
+    view.stage.add(this.particles.points,this.handMatte.mesh)
   }
 
   get photoLocked() { return this.anchorLocked }
@@ -34,6 +36,7 @@ export class PhotoTransfer {
     this.anchorLocked=false
     this.viewReference=undefined
     this.upperHalf=false
+    this.handMatte.reset()
     this.viewAngles.set(0,0,0)
     this.touchOffset.set(0,0)
     this.view.object.visible=false
@@ -73,6 +76,7 @@ export class PhotoTransfer {
     const t=shot.phase === 'launching' ? shot.progress(now) : Number(shot.phase === 'placed')
     const reveal=ease(Math.max(0,(t-.52)/.48))
     this.upperHalf=reveal>0
+    this.handMatte.update(this.upperHalf ? hand?.visibleHands : undefined,k.width,k.height,view.width,view.height)
     view.object.visible=this.upperHalf
     view.shadow.visible=false
     if (shot.phase !== 'launching' && shot.phase !== 'placed') return
@@ -94,12 +98,13 @@ export class PhotoTransfer {
 
   snapshot() {
     return { phase:this.shot.phase, photoLocked:this.photoLocked,
-      tip:this.shot.tip, upperHalf:this.upperHalf, viewAngles:this.viewAngles.toArray(),
+      tip:this.shot.tip, upperHalf:this.upperHalf, viewAngles:this.viewAngles.toArray(), visibleHands:this.handMatte.count,
       particles:this.particles.points.visible ? this.particles.points.geometry.getAttribute('position').count : 0 }
   }
 
   dispose() {
     this.reset()
     this.particles.dispose()
+    this.handMatte.dispose()
   }
 }

@@ -7,7 +7,7 @@ type Point = { x: number; y: number }
 export type HandSample = {
   time: number; pinch: Point; palm: Point; palmSize: number; ratio: number; gesture: Gesture;
   handedness: string; confidence: number; vx: number; vy: number; duration: number; normal: Vector3;
-  landmarks: NormalizedLandmark[]; twoHandDistance?: number
+  landmarks: NormalizedLandmark[]; visibleHands: NormalizedLandmark[][]; twoHandDistance?: number
 }
 
 export class PinchDetector {
@@ -106,7 +106,7 @@ export class HandGestures {
     this.hand = {
       time: now, pinch, palm, palmSize, ratio, gesture, normal, landmarks,
       handedness: label?.categoryName ?? 'unavailable', confidence: label?.score ?? 0,
-      vx, vy, duration: this.pinch.duration(now),
+      vx, vy, duration: this.pinch.duration(now), visibleHands: result.landmarks,
       twoHandDistance: centers.length > 1 && this.pinch.held && (() => {
         const other = result.landmarks[1-index]
         const otherPalm = (distance(other[0], other[9]) + distance(other[5], other[17])) / 2

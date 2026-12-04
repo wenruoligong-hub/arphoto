@@ -425,7 +425,7 @@ export class Studio {
       case 'gathering': return '照片粒子正在聚到指尖'
       case 'held': return '松开手指展开 3D 场景，也可轻点画面'
       case 'launching': return '3D 场景正在展开'
-      case 'placed': return this.tracking.imu.hasOrientation ? '转动手机查看 3D 场景' : '拖动上半屏查看 3D 场景'
+      case 'placed': return this.tracking.imu.hasOrientation ? '把手伸到上半屏，可转动手机查看' : '把手伸到上半屏，可拖动场景查看'
     }
   }
 
