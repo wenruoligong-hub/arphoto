@@ -1,4 +1,5 @@
 import jsfeat from 'jsfeat'
+import type { Quad } from './photo-geometry'
 
 type Point = { x: number; y: number }
 type Keypoint = Point & { score: number; angle: number }
@@ -133,12 +134,14 @@ export class NaturalFeatureTracker {
     if (this.homography.run(inFrom,inTo,this.matrix,inFrom.length) <= 0) return
     const m = this.matrix.data
     const half = Math.min(width,height)*.5
-    const corners = [[-half,-half],[half,-half],[half,half],[-half,half]].map(([x,y]) => {
-      x += width/2
-      y += height/2
+    const project = (x: number,y: number) => {
       const denominator = m[6]*x+m[7]*y+m[8]
       return { x:(m[0]*x+m[1]*y+m[2])/denominator, y:(m[3]*x+m[4]*y+m[5])/denominator }
-    })
+    }
+    const cx=width/2, cy=height/2
+    const corners: Quad=[project(cx-half,cy-half),project(cx+half,cy-half),
+      project(cx+half,cy+half),project(cx-half,cy+half)]
+    const photo: Quad=[project(0,0),project(width,0),project(width,height),project(0,height)]
     const crossProducts = corners.map((a,i) => {
       const b = corners[(i+1)%4], c = corners[(i+2)%4]
       return (b.x-a.x)*(c.y-b.y) - (b.y-a.y)*(c.x-b.x)
@@ -146,6 +149,6 @@ export class NaturalFeatureTracker {
     if (!corners.every(p => Number.isFinite(p.x) && Number.isFinite(p.y)
       && p.x > -image.width*.1 && p.x < image.width*1.1 && p.y > -image.height*.1 && p.y < image.height*1.1)
       || crossProducts.some(value => value < 220)) return
-    return { corners, quality: Math.min(1,inFrom.length/35)*ratio, inliers:inFrom.length }
+    return { corners, photo, quality: Math.min(1,inFrom.length/35)*ratio, inliers:inFrom.length }
   }
 }

@@ -1,6 +1,7 @@
 import { Euler, Quaternion, Vector3 } from 'three'
 import { AR } from 'js-aruco2'
 import { intrinsics, makePoseEstimator, type Intrinsics, type Pose } from './geometry'
+import { PHOTO_TAG_ID, photoFromHelper, usablePhoto, type Quad } from './photo-geometry'
 
 export type TrackingState = 'TRACKING' | 'LIMITED' | 'LOST' | 'RELOCALIZING'
 export interface TrackingProvider {
@@ -18,7 +19,7 @@ export function trackingState(age: number, relocalizing: boolean): TrackingState
 
 type MarkerFrame = {
   marker?: Marker; width: number; height: number; timestamp: number; sequence: number; elapsed: number
-  featureQuality?: number; inliers?: number
+  featureQuality?: number; inliers?: number; photo?: Quad
 }
 
 export class OrientationAssist {
@@ -97,7 +98,10 @@ export class MarkerTrackingProvider implements TrackingProvider {
   private templateWait?: { id: number; accept: (count: number) => void; reject: (error: Error) => void }
   private naturalFactor = 1
   naturalError?: string
-  mode: 'aruco' | 'natural' = 'aruco'
+  mode: 'aruco' | 'natural' | 'photo' = 'aruco'
+  private photoAspect = 1
+  private photoQuad?: Quad
+  private photoSeen = -Infinity
   inliers: number | undefined
   private sample: number | undefined
   private phase: TrackingState = 'LOST'
@@ -161,7 +165,7 @@ export class MarkerTrackingProvider implements TrackingProvider {
     this.useWorker = false
     this.templateWait?.reject(new Error('设备无法启动自然图像 Worker。'))
     this.templateWait = undefined
-    this.useMarker()
+    if (this.mode !== 'photo') this.useMarker()
   }
 
   stop() {
@@ -182,47 +186,70 @@ export class MarkerTrackingProvider implements TrackingProvider {
     this.confidence = this.accepted = 0
     this.lastDetection = this.lastFrame = this.reacquiredAt = -Infinity
     this.lastVideoTime = -1
-    this.lastCorners = undefined
+    this.lastCorners = this.photoQuad = undefined
+    this.photoSeen = -Infinity
     this.inliers = undefined
   }
 
   async setNaturalReference(file: File) {
     const worker = this.worker
-    if (!worker) throw new Error('请先开启 AR。此模式需要可用的视觉 Worker。')
     const url = URL.createObjectURL(file)
-    const photo = new Image()
-    photo.src = url
     try {
+      const photo = new Image()
+      photo.src = url
       await photo.decode()
-      if (worker !== this.worker) throw new Error('AR 会话已经结束。')
-      const scale = Math.min(1,480 / Math.max(photo.naturalWidth,photo.naturalHeight))
-      const canvas = document.createElement('canvas')
-      canvas.width = Math.round(photo.naturalWidth*scale)
-      canvas.height = Math.round(photo.naturalHeight*scale)
-      if (Math.min(canvas.width,canvas.height) < 110) throw new Error('请使用边长至少 110 像素的参考图。')
-      const context = canvas.getContext('2d')!
-      context.drawImage(photo,0,0,canvas.width,canvas.height)
-      const image = context.getImageData(0,0,canvas.width,canvas.height)
-      const aspect = Math.min(canvas.width,canvas.height)/canvas.width
-      const request = ++this.templateId
-      const features = await new Promise<number>((resolve,reject) => {
-        const timer = window.setTimeout(() => {
-          if (this.templateWait?.id === request) this.templateWait = undefined
-          reject(new Error('自然图像预处理超时。'))
-        },8000)
-        this.templateWait?.reject(new Error('正在改用另一张参考图。'))
-        this.templateWait = { id:request, accept:count => { clearTimeout(timer); resolve(count) },
-          reject:error => { clearTimeout(timer); reject(error) } }
-        worker.postMessage({type:'template',image,request},[image.data.buffer])
-      })
-      this.naturalFactor = aspect
+      if (!worker || worker !== this.worker) throw new Error('请先开启 AR。此模式需要可用的视觉 Worker。')
+      const count = await this.prepareTemplate(photo,worker)
+      this.naturalFactor = Math.min(photo.naturalWidth,photo.naturalHeight)/photo.naturalWidth
       this.mode = 'natural'
       this.naturalError = undefined
       this.reset()
-      return features
+      return count
     } finally {
       URL.revokeObjectURL(url)
     }
+  }
+
+  async setPhotoReference(photo: HTMLImageElement) {
+    this.photoAspect = photo.naturalHeight/photo.naturalWidth
+    this.naturalFactor = Math.min(1,this.photoAspect)
+    this.mode = 'photo'
+    this.naturalError = undefined
+    this.reset()
+    const worker = this.worker
+    if (!worker) return 0
+    try {
+      return await this.prepareTemplate(photo,worker)
+    } catch (error) {
+      if (this.mode === 'photo') this.naturalError = (error as Error).message
+      return 0
+    }
+  }
+
+  private prepareTemplate(photo: HTMLImageElement, worker: Worker) {
+    const scale = Math.min(1,480 / Math.max(photo.naturalWidth,photo.naturalHeight))
+    const canvas = document.createElement('canvas')
+    canvas.width = Math.round(photo.naturalWidth*scale)
+    canvas.height = Math.round(photo.naturalHeight*scale)
+    if (Math.min(canvas.width,canvas.height) < 110) throw new Error('参考图的较短边至少需要 110 像素。')
+    const context = canvas.getContext('2d')!
+    context.drawImage(photo,0,0,canvas.width,canvas.height)
+    const image = context.getImageData(0,0,canvas.width,canvas.height)
+    const request = ++this.templateId
+    return new Promise<number>((resolve,reject) => {
+      const timer = window.setTimeout(() => {
+        if (this.templateWait?.id === request) this.templateWait = undefined
+        reject(new Error('自然图像预处理超时。'))
+      },8000)
+      this.templateWait?.reject(new Error('正在改用另一张参考图。'))
+      this.templateWait = { id:request, accept:count => { clearTimeout(timer); resolve(count) },
+        reject:error => { clearTimeout(timer); reject(error) } }
+      worker.postMessage({type:'template',image,request},[image.data.buffer])
+    })
+  }
+
+  getPhotoQuad() {
+    return this.time-this.photoSeen <= 420 ? this.photoQuad : undefined
   }
 
   useMarker() {
@@ -255,7 +282,7 @@ export class MarkerTrackingProvider implements TrackingProvider {
       this.visual.orientation.slerp(this.raw.orientation, 1 - Math.exp(-delta / this.rotationTau))
     }
     if (this.sample !== undefined && now - this.sample > 1100) this.disableWorker()
-    if (this.sample !== undefined || now - this.lastCapture < 1000 / (this.mode === 'natural' ? Math.min(this.rate,15) : this.rate) || video.currentTime === this.lastVideoTime) return
+    if (this.sample !== undefined || now - this.lastCapture < 1000 / (this.mode === 'aruco' ? this.rate : Math.min(this.rate,15)) || video.currentTime === this.lastVideoTime) return
     this.lastVideoTime = video.currentTime
     this.lastCapture = now
     const processingScale = Math.min(1, this.processingWidth / Math.max(width, height))
@@ -268,17 +295,19 @@ export class MarkerTrackingProvider implements TrackingProvider {
     const image = this.context.getImageData(0, 0, dw, dh)
     if (this.worker) {
       this.sample = now
-      this.worker.postMessage({ type:'frame', image, timestamp: now, sequence: this.sequence, natural:this.mode === 'natural' }, [image.data.buffer])
+      this.worker.postMessage({ type:'frame', image, timestamp: now, sequence: this.sequence, mode:this.mode, heightOverWidth:this.photoAspect }, [image.data.buffer])
       return
     }
     this.detector ??= new AR.Detector({ dictionaryName: 'ARUCO_MIP_36h12', maxHammingDistance: 2 })
     const start = performance.now()
-    const marker = this.detector.detect(image).find(item => item.id === 42)
-    this.accept({ marker, width: dw, height: dh, timestamp: now, sequence: this.sequence, elapsed: performance.now()-start })
+    const marker = this.detector.detect(image).find(item => item.id === (this.mode === 'photo' ? PHOTO_TAG_ID : 42))
+    const mapped = marker && this.mode === 'photo' ? photoFromHelper(marker.corners as Quad,this.photoAspect) : undefined
+    this.accept({ marker: mapped ? { ...marker!, corners:mapped.square } : this.mode === 'photo' ? undefined : marker,
+      photo:mapped?.photo, width:dw, height:dh, timestamp:now, sequence:this.sequence, elapsed:performance.now()-start })
   }
   private lastCapture = -Infinity
 
-  private accept({ marker, width, height, timestamp, sequence, elapsed, featureQuality, inliers }: MarkerFrame) {
+  private accept({ marker, width, height, timestamp, sequence, elapsed, featureQuality, inliers, photo }: MarkerFrame) {
     if (!this.enabled || sequence !== this.sequence || this.time - timestamp > 350) return
     this.runtimeMs = elapsed
     if (!marker) return
@@ -292,6 +321,15 @@ export class MarkerTrackingProvider implements TrackingProvider {
     if (!stale && this.raw && (pose.position.distanceTo(this.raw.position) > .56
       || pose.orientation.angleTo(this.raw.orientation) > 1.0)) return
     this.lastCorners = corners
+    if (photo && usablePhoto(photo,width,height)) {
+      const normalized = photo.map(point => ({ x:point.x/width,y:point.y/height })) as Quad
+      if (this.photoQuad && !stale) this.photoQuad.forEach((point,index) => {
+        point.x += (normalized[index].x-point.x)*.67
+        point.y += (normalized[index].y-point.y)*.67
+      })
+      else this.photoQuad = normalized
+      this.photoSeen = timestamp
+    }
     this.inliers = inliers
     this.raw = pose
     this.lastDetection = timestamp

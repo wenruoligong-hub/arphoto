@@ -10,13 +10,14 @@ export class SplatEffects {
   private readonly visibility = dyno.dynoFloat(1)
   private readonly fieldTime = dyno.dynoFloat(0)
   private readonly edge = dyno.dynoFloat(0)
+  private readonly compact = dyno.dynoFloat(.60)
   get fieldStrength() { return this.strength.value }
   readonly modifier = new dyno.Dyno({
     inTypes: { gsplat: dyno.Gsplat, reveal: 'float', focus: 'vec3', hand: 'vec3',
-      radius: 'float', strength: 'float', visibility: 'float', fieldTime: 'float', edge: 'float' },
+      radius: 'float', strength: 'float', visibility: 'float', fieldTime: 'float', edge: 'float', compact: 'float' },
     outTypes: { gsplat: dyno.Gsplat },
     inputs: { reveal: this.reveal, focus: this.focus, hand: this.hand,
-      radius: this.radius, strength: this.strength, visibility: this.visibility, fieldTime: this.fieldTime, edge: this.edge },
+      radius: this.radius, strength: this.strength, visibility: this.visibility, fieldTime: this.fieldTime, edge: this.edge, compact: this.compact },
     globals: () => [`
       float spatialRandom(uint n) {
         n ^= n >> 16u;
@@ -37,7 +38,7 @@ export class SplatEffects {
         vec3 randomOffset = vec3(spatialRandom(seed+101u), spatialRandom(seed+157u),
           spatialRandom(seed+197u)) - 0.5;
         float noise = sin(3.14159265 * progress);
-        ${outputs.gsplat}.center = ${inputs.focus} + away * mix(0.60, 1.0, progress)
+        ${outputs.gsplat}.center = ${inputs.focus} + away * mix(${inputs.compact}, 1.0, progress)
           + randomOffset * min(length(away)*0.15, 2.0) * noise;
         ${outputs.gsplat}.scales *= mix(0.54, 1.0, progress);
         ${outputs.gsplat}.rgba.a *= mix(0.47, 1.0, progress);
@@ -58,10 +59,11 @@ export class SplatEffects {
     `),
   })
 
-  update(focus: Vector3, hand: Vector3, radius: number, strength: number, reveal: number, visibility: number, time: number, edge = 0) {
+  update(focus: Vector3, hand: Vector3, radius: number, strength: number, reveal: number, visibility: number, time: number, edge = 0, compact = .60) {
     const changed = Math.abs(this.reveal.value-reveal) > 1e-5 || Math.abs(this.visibility.value-visibility) > 2e-4
-      || Math.abs(this.edge.value-edge) > 1e-5 || strength > 0 || this.strength.value > 0
+      || Math.abs(this.edge.value-edge) > 1e-5 || this.compact.value !== compact || strength > 0 || this.strength.value > 0
     this.edge.value = edge
+    this.compact.value = compact
     this.focus.value.copy(focus)
     this.hand.value.copy(hand)
     this.radius.value = Math.max(.001, radius)

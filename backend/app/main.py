@@ -131,7 +131,8 @@ def create_app(root=None, start_worker=True):
             "formats": ["jpg", "jpeg", "png", "webp", "heic", "heif"],
             "max_upload_bytes": upload_limit(), "single_job": True,
             "model": "Apple SHARP", "checkpoint_available": checkpoint().is_file(),
-            "tracking": ["aruco", "orb-planar-experimental"], "asset_format": "compressed-ply",
+            "tracking": ["aruco", "orb-planar-experimental", "photo-transfer"], "asset_format": "compressed-ply",
+            "mobile_origin": os.environ.get("SPATIAL_MOBILE_ORIGIN"),
         }
 
     @app.get("/api/diagnostics")
@@ -254,6 +255,7 @@ def create_app(root=None, start_worker=True):
     @app.get("/", include_in_schema=False)
     @app.get("/diagnostics", include_in_schema=False)
     @app.get("/marker", include_in_schema=False)
+    @app.get("/display", include_in_schema=False)
     def index():
         if not (DIST / "index.html").is_file():
             raise HTTPException(503, "请先构建前端。")

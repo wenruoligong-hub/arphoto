@@ -133,6 +133,7 @@ test('real upload, queue stages, generated asset, cache, and scene deletion', as
 })
 
 test('test camera video drives real marker, MediaPipe, GPU interaction and composite recording', async ({ page }, testInfo) => {
+  test.skip(testInfo.project.name === 'webkit-mobile-layout', 'Playwright WebKit rejects the synthetic camera stream.')
   const longRun = process.env.SPATIAL_TEST_ENDURANCE === '1' && testInfo.project.name === 'chrome-mac'
   if (longRun) test.setTimeout(690_000)
   const prefix = testInfo.project.name === 'chrome-mac' ? 'chrome' : 'webkit'
@@ -249,8 +250,8 @@ test('test camera video drives real marker, MediaPipe, GPU interaction and compo
   await expect(page.locator('#debug-message')).toContainText('已提取',{ timeout:12_000 })
   await expect.poll(async () => (await diagnostics(page)).tracking?.mode).toContain('ORB planar')
   await expect(page.locator('#tracking-status')).toHaveAttribute('data-state','TRACKING',{ timeout:20_000 })
+  await expect.poll(async () => Number((await diagnostics(page)).tracking.naturalInliers) || 0).toBeGreaterThanOrEqual(13)
   const natural = await diagnostics(page)
-  expect(natural.tracking.naturalInliers).toBeGreaterThanOrEqual(13)
   writeFileSync(output(`${prefix}-orb-test-feed.json`),JSON.stringify(natural,null,2))
   await page.evaluate(() => Object.assign((window as any).spatialTestFeed,{marker:true,natural:false}))
   await page.getByRole('button',{ name:'切回定位卡' }).click()

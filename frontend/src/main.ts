@@ -4,8 +4,9 @@ import { InteractionStateMachine } from './state-machine'
 import type { Studio } from './studio'
 import { capacity, el, jsonDownload, megabytes, number, paintIcons, recordingCapability, seconds, toast } from './ui'
 
-const page = location.pathname === '/marker' ? 'marker' : location.pathname === '/diagnostics' ? 'diagnostics' : 'home'
+const page = location.pathname === '/marker' ? 'marker' : location.pathname === '/diagnostics' ? 'diagnostics' : location.pathname === '/display' ? 'display' : 'home'
 el(page === 'home' ? 'home' : `${page}-page`).hidden = false
+document.body.dataset.page=page
 document.querySelector(`.nav nav a[href="${location.pathname}"]`)?.setAttribute('aria-current','page')
 paintIcons()
 
@@ -14,6 +15,7 @@ let studio: Studio | undefined
 let scenes: Scene[] = []
 let maxBytes = 30*1024*1024
 let paired = false
+let mobileOrigin: string | undefined
 let activeJob: Job | undefined
 let uploading: AbortController | undefined
 let localPhoto: string | undefined
@@ -43,18 +45,32 @@ async function connect(code?: string) {
       await api('health')
     } catch {
       connectionState('offline','Mac 服务不可用')
+      if (page === 'display') el('display-status').textContent='Mac 服务不可用，请检查局域网连接。'
       return false
     }
     if (code) {
       await pair(code)
       if (pairDialog.open) pairDialog.close()
     }
-    const info = await api<{ max_upload_bytes: number }>('capabilities')
+    const info = await api<{ max_upload_bytes: number; mobile_origin?: string }>('capabilities')
     maxBytes = info.max_upload_bytes
+    mobileOrigin = info.mobile_origin
     el('upload-formats').textContent = `JPG · PNG · WebP · HEIC/HEIF　/　最多 ${Math.round(maxBytes/1024/1024)} MB`
     paired = true
     connectionState('online','已连接 Mac')
     await refreshLibrary()
+    if (page === 'display') {
+      const id=new URLSearchParams(location.search).get('scene')
+      const scene=id ? scenes.find(item=>item.id===id) : scenes.find(item=>item.demo)
+      if (scene) {
+        const { showPhotoDisplay }=await import('./photo-display')
+        await showPhotoDisplay(scene)
+      } else {
+        el('display-pair').hidden=true
+        el('display-status').textContent='场景不可用。请返回场景库打开要展示的照片。'
+      }
+      return true
+    }
     const pending = await api<Job[]>('jobs')
     const userJob = pending.find(job => !job.demo)
     if (userJob && !activeJob && !uploading && page === 'home') {
@@ -68,6 +84,10 @@ async function connect(code?: string) {
   } catch (error) {
     paired = false
     connectionState('needs-pair','连接 Mac')
+    if (page === 'display') {
+      el('display-status').textContent='连接 Mac 后打开这张照片。'
+      el('display-pair').hidden=false
+    }
     if (code) throw error
     return false
   }
@@ -234,7 +254,7 @@ async function open(scene: Scene, diagnostic = false) {
       studio ??= new Studio(states, report => {
         cachedReport = report as Record<string, unknown>
         if (page === 'diagnostics') renderDiagnostics()
-      }, exportReport)
+      }, exportReport, mobileOrigin)
     }
     await studio.open(scene, diagnostic)
     if (version !== openVersion) return
@@ -309,6 +329,7 @@ function renderDiagnostics() {
   }))
 }
 
+el('display-pair').addEventListener('click',()=>showPair())
 el('print-marker').addEventListener('click', () => window.print())
 el('connection').addEventListener('click', () => { if (!paired) showPair(); else toast('已与局域网内的 Mac 配对。') })
 el('pair-cancel').addEventListener('click', () => pairDialog.close())

@@ -3,6 +3,7 @@ import { CameraManager } from './camera'
 import { HandTrackingManager } from './gestures'
 import { InteractionStateMachine, SpatialInteraction } from './interaction'
 import { AdaptiveQualityManager, type QualityChoice } from './performance'
+import { PhotoTransfer } from './photo-transfer'
 import { ARRecorder } from './recording'
 import { SplatSceneManager } from './rendering'
 import { MarkerTrackingProvider } from './tracking'
@@ -34,6 +35,11 @@ export class Studio {
   private readonly errors: { time: string; message: string }[] = []
   private state: Mode = 'closed'
   private scene?: Scene
+  private photoMode=false
+  private transfer?: PhotoTransfer
+  private photoError=''
+  private naturalPhotoFeatures?: number
+  private normalMarkerSize=.15
   private loadId = 0
   private modeChange = 0
   private frameId = 0
@@ -63,7 +69,7 @@ export class Studio {
   private glError = false
 
   constructor(private readonly states: InteractionStateMachine, private readonly onClose: (report: object) => void,
-              private readonly exportReport: () => void) {
+              private readonly exportReport: () => void, private readonly mobileOrigin?: string) {
     this.view = new SplatSceneManager(this.canvas, message => this.log(message), lost => {
       this.contextError = lost
       this.needsGpuSample = true
@@ -119,7 +125,7 @@ export class Studio {
     this.glError = false
     this.view.unload()
     this.message('正在读取并解码高斯模型…')
-    el<HTMLButtonElement>('open-ar').disabled = true
+    el<HTMLButtonElement>('open-ar').disabled = el<HTMLButtonElement>('photo-setup').disabled = true
     el<HTMLButtonElement>('use-original').disabled = true
     try {
       const progress = (ratio?: number) => {
@@ -144,7 +150,7 @@ export class Studio {
       throw error
     } finally {
       if (id === this.loadId) {
-        el<HTMLButtonElement>('open-ar').disabled = !this.view.mesh
+        el<HTMLButtonElement>('open-ar').disabled = el<HTMLButtonElement>('photo-setup').disabled = !this.view.mesh
         const toggle = el<HTMLButtonElement>('use-original')
         toggle.disabled = false
         toggle.textContent = this.view.asset?.kind !== 'original' ? '加载原始 PLY' : `使用${sceneAsset(scene, 'detail').label}`
@@ -152,20 +158,47 @@ export class Studio {
     }
   }
 
-  async openAR() {
+  async openAR(photoMode = false) {
     if (!this.view.mesh || this.state !== 'preview') return
     const generation = ++this.modeChange
     this.state = 'ar'
+    this.photoMode=photoMode
+    this.photoError=''
+    this.naturalPhotoFeatures=undefined
+    this.view.object.visible=false
     this.states.to('AR_INITIALIZING')
     this.root.dataset.mode = 'ar'
     this.video.hidden = false
+    this.normalMarkerSize=this.tracking.markerSize
     this.tracking.start()
+    if (photoMode) {
+      this.tracking.markerSize=.065
+      el<HTMLInputElement>('marker-size').value='6.5'
+      el<HTMLInputElement>('marker-size').min='2'
+      el('marker-size-label').textContent='展示照片宽度（cm）'
+    }
     this.hands.start()
     this.interaction.reset()
     this.updateButtons()
     this.message('请允许访问后置摄像头')
-    try { await this.camera.start() }
-    catch (error) { if (generation === this.modeChange) this.showCameraError(CameraManager.error(error)) }
+    // Request access in the click handler before the reference image finishes loading.
+    const camera=this.camera.start().catch(error => {
+      if (generation === this.modeChange) this.showCameraError(CameraManager.error(error))
+    })
+    if (photoMode && this.scene) {
+      const photo=new Image()
+      photo.src=this.scene.assets['photo.jpg']
+      try {
+        await photo.decode()
+        if (generation !== this.modeChange) return
+        this.transfer=new PhotoTransfer(this.view,photo)
+        const features=await this.tracking.setPhotoReference(photo)
+        if (generation === this.modeChange) this.naturalPhotoFeatures=features
+      } catch {
+        if (generation === this.modeChange) this.photoError='参考照片加载失败。请返回预览重新打开。'
+      }
+    }
+    await camera
     if (generation !== this.modeChange) return
     this.cameraMode = this.video.videoWidth ? '已启动' : this.cameraMode
   }
@@ -174,6 +207,15 @@ export class Studio {
 
   private leaveAr() {
     this.modeChange++
+    this.transfer?.dispose()
+    this.transfer=undefined
+    if (this.photoMode) {
+      this.tracking.markerSize=this.normalMarkerSize
+      el<HTMLInputElement>('marker-size').value=String(this.normalMarkerSize*100)
+      el<HTMLInputElement>('marker-size').min='5'
+      el('marker-size-label').textContent='定位卡边长（cm）'
+    }
+    this.photoMode=false
     this.tracking.stop()
     this.hands.stop()
     this.camera?.stop()
@@ -213,6 +255,9 @@ export class Studio {
     close.title = ar ? '退出 AR' : '退出预览'
     el('preview-actions').hidden = el('preview-help').hidden = ar
     el('ar-controls').hidden = el('tracking-status').hidden = !ar
+    this.root.dataset.photoMode=String(ar && this.photoMode)
+    el('ar-tool').hidden=el('ar-expand').hidden=this.photoMode
+    el('natural-select').hidden=this.photoMode
     this.applyQuality()
   }
 
@@ -262,7 +307,9 @@ export class Studio {
       const pose = this.tracking.getCameraPose()
       const valid = !!pose && state !== 'LOST'
       if (pose) this.view.tracked(pose, this.tracking.calibration)
-      this.interaction.update(now, dt, valid, state === 'TRACKING' ? this.hands.hand : undefined, this.tracking.calibration)
+      const hand=state === 'TRACKING' ? this.hands.hand : undefined
+      if (this.photoMode) this.transfer?.update(now,dt,this.tracking.getPhotoQuad(),this.tracking.calibration,valid,hand)
+      else this.interaction.update(now,dt,valid,hand,this.tracking.calibration)
       if (this.video.videoWidth > 0) {
         this.capturedCamera = true
         if (this.cameraResolution?.width !== this.video.videoWidth || this.cameraResolution?.height !== this.video.videoHeight) {
@@ -325,7 +372,14 @@ export class Studio {
         : this.interaction.isExpanded ? '伸出手掌，或轻触模型扰动粒子'
         : this.touchTool === 'move' ? '拖动画面移动微缩模型，松开以放置'
         : '捏合抓取微缩模型 · 松手展开';
-      if (!this.contextError && !this.glError && !this.view.loading) this.message(message)
+      if (this.photoMode) {
+        const locked=!!this.transfer?.photoLocked
+        status.dataset.state=locked ? 'TRACKING' : 'LOST'
+        status.textContent=locked ? '照片已识别' : '寻找展示照片'
+      }
+      if (!this.contextError && !this.glError && !this.view.loading) {
+        this.message(this.photoMode ? this.photoHint() : message)
+      }
       const button = el<HTMLButtonElement>('ar-expand')
       button.textContent = this.interaction.isExpanded ? '收回' : '放置并展开'
       button.disabled = state === 'LOST' || state === 'RELOCALIZING' || interaction === 'COLLAPSING'
@@ -348,6 +402,23 @@ export class Studio {
     }
   }
 
+  private photoHint() {
+    if (this.photoError) return this.photoError
+    if (!this.video.videoWidth) return '等待摄像头画面'
+    if (this.naturalPhotoFeatures === undefined) return '正在准备参考照片'
+    const transfer=this.transfer
+    if (!transfer?.photoLocked) {
+      return this.naturalPhotoFeatures > 0 ? '对准展示手机，拍到整张照片' : '请在展示手机上点「显示辅助标记」'
+    }
+    switch (transfer.shot.phase) {
+      case 'ready': return '在照片旁捏合拇指和食指，也可轻点照片附近'
+      case 'gathering': return '照片粒子正在聚到指尖'
+      case 'held': return '把手往照片外侧挥，也可点一下落点'
+      case 'launching': return '粒子正在展开'
+      case 'placed': return '移动拍摄手机查看 3D 模型，保持展示手机入镜'
+    }
+  }
+
   private recordReport() { this.lastReport = this.snapshot() }
   snapshot(): Record<string, unknown> {
     const stats = this.quality.stats
@@ -365,14 +436,14 @@ export class Studio {
       finished: !!this.endurance.finished, interrupted: this.endurance.interrupted ?? null,
     }
     return {
-      device: capacity(), mode: this.state, camera: {
+      device: capacity(), mode: this.state, photoTransfer: this.transfer?.snapshot(), camera: {
         active: this.capturedCamera, last: this.cameraMode, width: this.cameraResolution?.width ?? 'unavailable',
         height: this.cameraResolution?.height ?? 'unavailable', facing: this.cameraResolution?.facing ?? 'unavailable',
         fps: this.camera.fps || 'unavailable',
       },
       webgl: this.view.gl.getParameter(this.view.gl.VERSION), webglLive: !this.contextError,
       tracking: {
-        mode: this.tracking.mode === 'natural' ? 'ORB planar (experimental)' : 'ARUCO_MIP_36h12', execution: this.tracking.execution,
+        mode: this.tracking.mode === 'photo' ? 'Photo transfer' : this.tracking.mode === 'natural' ? 'ORB planar (experimental)' : 'ARUCO_MIP_36h12', execution: this.tracking.execution,
         naturalFeature: 'experimental', naturalInliers: this.tracking.inliers ?? 'unavailable', naturalError: this.tracking.naturalError,
         state: this.tracking.getTrackingState(),
         confidence: this.tracking.getConfidence(), frames: this.markerFrames,
@@ -415,6 +486,28 @@ export class Studio {
   private bind() {
     el('close-studio').addEventListener('click', () => this.exit())
     el('open-ar').addEventListener('click', () => { void this.openAR() })
+    const photoSetup=el<HTMLDialogElement>('photo-setup-dialog')
+    const displayLink=el<HTMLAnchorElement>('photo-display-link')
+    el('photo-setup').addEventListener('click', () => {
+      if (!this.scene || !this.view.mesh) return
+      const path=new URL('/display',location.href)
+      path.searchParams.set('scene',this.scene.id)
+      displayLink.href=path.href
+      photoSetup.showModal()
+    })
+    el('photo-close').addEventListener('click', () => photoSetup.close())
+    el('photo-start').addEventListener('click', () => {
+      photoSetup.close()
+      void this.openAR(true)
+    })
+    el('photo-share-link').addEventListener('click', () => {
+      const current=new URL(displayLink.href)
+      const link=new URL(current.pathname+current.search,this.mobileOrigin || current.origin).href
+      const copy=()=>navigator.clipboard?.writeText(link).then(()=>toast('展示链接已复制'),()=>toast(link)) ?? toast(link)
+      if (navigator.share) void navigator.share({ title:'Spatial Photo 展示照片',url:link })
+        .catch(error=> { if (error.name !== 'AbortError') void copy() })
+      else void copy()
+    })
     el('preview-reset').addEventListener('click', () => this.resetPreview())
     el('camera-back').addEventListener('click', () => this.exit())
     el('camera-retry').addEventListener('click', () => {
@@ -425,7 +518,8 @@ export class Studio {
     el('debug-toggle').addEventListener('click', () => { el('debug').hidden = !el('debug').hidden })
     el('ar-reset').addEventListener('click', () => {
       this.tracking.reset()
-      this.interaction.reset()
+      if (this.photoMode) this.transfer?.reset()
+      else this.interaction.reset()
     })
     el('ar-expand').addEventListener('click', () => this.interaction.toggle())
     el('ar-tool').addEventListener('click', () => {
@@ -458,7 +552,7 @@ export class Studio {
         .catch(error => { if (error.name !== 'AbortError') toast(String(error)) })
     })
     for (const [id,min,max,apply] of [
-      ['marker-size',5,100,(value: number) => { this.tracking.markerSize = value/100; this.interaction.reset() }],
+      ['marker-size',2,100,(value: number) => { this.tracking.markerSize = value/100; this.transfer?.reset(); this.interaction.reset() }],
       ['camera-fov',40,95,(value: number) => { this.tracking.fov = value }],
       ['position-tau',25,380,(value: number) => { this.tracking.positionTau = value/1000 }],
       ['rotation-tau',25,380,(value: number) => { this.tracking.rotationTau = value/1000 }],
@@ -467,7 +561,8 @@ export class Studio {
     ] as const) {
       const field = el<HTMLInputElement>(id)
       field.addEventListener('change', () => {
-        const value = cap(Number(field.value) || min,min,max)
+        const lower=id === 'marker-size' && this.photoMode ? 2 : min
+        const value = cap(Number(field.value) || lower,lower,max)
         field.value = String(value)
         apply(value)
       })
@@ -553,7 +648,7 @@ export class Studio {
     this.activePointers.set(event.pointerId, point)
     if (this.activePointers.size === 1) {
       this.pointerTravel = 0
-      if (this.state === 'ar' && this.touchTool === 'move' && this.tracking.getTrackingState() === 'TRACKING')
+      if (this.state === 'ar' && !this.photoMode && this.touchTool === 'move' && this.tracking.getTrackingState() === 'TRACKING')
         this.interaction.beginTouch(point,performance.now())
     }
     if (this.activePointers.size === 2) this.pinchDistance = this.spread()
@@ -565,6 +660,7 @@ export class Studio {
     this.activePointers.set(event.pointerId, point)
     const dx = point.x-previous.x, dy = point.y-previous.y
     this.pointerTravel += Math.hypot(dx,dy)
+    if (this.photoMode) return
     if (this.activePointers.size >= 2) {
       const spread = this.spread()
       const ratio = this.pinchDistance > 8 ? spread/this.pinchDistance : 1
@@ -582,6 +678,10 @@ export class Studio {
   }
   private pointerUp = (event: PointerEvent) => {
     if (!this.activePointers.delete(event.pointerId) || this.activePointers.size) return
+    if (this.photoMode) {
+      if (this.pointerTravel < .026 && event.type !== 'pointercancel') this.transfer?.tap(this.point(event),performance.now())
+      return
+    }
     if (this.state === 'ar' && this.tracking.getTrackingState() === 'TRACKING') {
       const now = performance.now()
       if (this.touchTool === 'move') this.interaction.endTouch(now)

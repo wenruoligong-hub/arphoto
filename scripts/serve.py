@@ -100,6 +100,7 @@ def main():
     threading.Thread(target=ca_server.serve_forever, daemon=True).start()
     local = f"https://127.0.0.1:{port}"
     mobile = f"https://{ip}:{port}"
+    os.environ["SPATIAL_MOBILE_ORIGIN"] = mobile
     state = {
         "pid": os.getpid(), "local": local, "mobile": mobile,
         "certificate": f"http://{ip}:{ca_server.server_port}/{profile_name}",
