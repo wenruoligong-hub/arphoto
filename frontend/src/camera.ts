@@ -1,15 +1,19 @@
+const sizes = { low:[960,540], standard:[1280,720], high:[1920,1080] } as const
+type CameraResolution = keyof typeof sizes
+
 export class CameraManager {
   private stream?: MediaStream
   private pending?: Promise<void>
   private generation = 0
   private wanted = false
   private needsTap = false
-  private lowResolution = false
+  private resolution: CameraResolution = 'standard'
   private track?: MediaStreamTrack
   private frameId?: number
   private samples = 0
   private sampleStart = 0
   private lastFrame = 0
+  videoFrame?: number
   fps = 0
 
   constructor(readonly video: HTMLVideoElement, private report: (error: string) => void) {
@@ -42,9 +46,7 @@ export class CameraManager {
     }
     const constraints = {
       facingMode: { ideal: 'environment' },
-      width: { ideal: this.lowResolution ? 960 : 1280 },
-      height: { ideal: this.lowResolution ? 540 : 720 },
-      frameRate: { ideal: 30, max: 30 },
+      ...this.captureConstraints(),
     }
     let stream: MediaStream
     try {
@@ -78,6 +80,7 @@ export class CameraManager {
     this.fps = this.samples = 0
     const count = (now: number) => {
       this.lastFrame = now
+      this.videoFrame=(this.videoFrame ?? 0)+1
       this.samples++
       if (now - this.sampleStart >= 1000) {
         this.fps = this.samples * 1000 / (now - this.sampleStart)
@@ -89,14 +92,16 @@ export class CameraManager {
     if (this.video.requestVideoFrameCallback) this.frameId = this.video.requestVideoFrameCallback(count)
   }
 
-  setLowResolution(low: boolean) {
-    if (low === this.lowResolution) return
-    this.lowResolution = low
+  private captureConstraints() {
+    const [width,height]=sizes[this.resolution]
+    return { width:{ideal:width}, height:{ideal:height}, frameRate:{ideal:30,max:30} }
+  }
+
+  setResolution(resolution: CameraResolution) {
+    if (resolution === this.resolution) return
+    this.resolution = resolution
     if (!this.track) return
-    void this.track.applyConstraints({
-      width: { ideal: low ? 960 : 1280 }, height: { ideal: low ? 540 : 720 },
-      frameRate: { ideal: 30, max: 30 },
-    }).catch(() => { /* The negotiated camera resolution remains active. */ })
+    void this.track.applyConstraints(this.captureConstraints()).catch(() => { /* The negotiated camera resolution remains active. */ })
   }
 
   private ended = () => {
@@ -119,6 +124,7 @@ export class CameraManager {
     this.stream?.getTracks().forEach(track => track.stop())
     this.stream = this.track = undefined
     this.video.srcObject = null
+    this.videoFrame=undefined
     this.fps = this.lastFrame = 0
   }
 

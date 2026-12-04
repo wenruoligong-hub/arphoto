@@ -117,7 +117,30 @@ export class Studio {
   }
 
   private showAsset(asset: ReturnType<typeof sceneAsset> | undefined) {
-    if (asset) el('studio-details').textContent = `${asset.label} · ${number.format(asset.splats)} 高斯 · ${megabytes(asset.bytes)}`
+    if (!asset) return
+    const label=this.maximumPhotoDetail && asset.kind === 'original' ? '极清' : asset.label
+    el('studio-details').textContent = `${label} · ${number.format(asset.splats)} 高斯 · ${megabytes(asset.bytes)}`
+    if (this.scene) el('use-original').textContent=asset.kind === 'original' ? `使用${sceneAsset(this.scene,'detail').label}` : '加载原始 PLY'
+  }
+
+  private async syncPhotoAsset() {
+    const scene=this.scene
+    if (!this.photoMode || !scene || !this.video.srcObject || !this.view.mesh || this.view.loading) return
+    const preferred=this.maximumPhotoDetail ? 'original' : 'detail'
+    if (this.view.asset?.kind === sceneAsset(scene,preferred).kind) return
+    const generation=this.modeChange
+    const button=el<HTMLButtonElement>('use-original')
+    button.disabled=true
+    try {
+      // Keep the current mesh visible while the selected asset initializes.
+      await this.view.load(scene,preferred)
+      if (scene === this.scene) this.showAsset(this.view.asset)
+    } catch {
+      if (generation === this.modeChange) this.log('所选模型加载失败，继续使用已加载的高斯模型。')
+    } finally {
+      if (scene === this.scene && !this.view.loading) button.disabled=false
+      if (generation === this.modeChange && preferred !== (this.maximumPhotoDetail ? 'original' : 'detail')) void this.syncPhotoAsset()
+    }
   }
 
   private async load(scene: Scene, preference: SceneAsset = 'detail') {
@@ -153,9 +176,7 @@ export class Studio {
     } finally {
       if (id === this.loadId) {
         el<HTMLButtonElement>('open-ar').disabled = !this.view.mesh
-        const toggle = el<HTMLButtonElement>('use-original')
-        toggle.disabled = false
-        toggle.textContent = this.view.asset?.kind !== 'original' ? '加载原始 PLY' : `使用${sceneAsset(scene, 'detail').label}`
+        el<HTMLButtonElement>('use-original').disabled = false
       }
     }
   }
@@ -207,6 +228,7 @@ export class Studio {
     await camera
     if (generation !== this.modeChange) return
     this.cameraMode = this.video.videoWidth ? '已启动' : this.cameraMode
+    void this.syncPhotoAsset()
   }
 
   openDebug() { el('debug').hidden = false }
@@ -262,6 +284,7 @@ export class Studio {
     el('preview-actions').hidden = el('preview-help').hidden = ar
     el('ar-controls').hidden = el('tracking-status').hidden = !ar
     this.root.dataset.photoMode=String(ar && this.photoMode)
+    el<HTMLSelectElement>('quality').options[0].textContent=this.photoMode ? '极清 · 原始全量' : '自动 · 优先细节'
     el('ar-tool').hidden=el('ar-expand').hidden=this.photoMode
     el('natural-select').hidden=el('calibrate').hidden=!this.cardDiagnostic
     el('calibration-distance').closest('label')!.hidden=!this.cardDiagnostic
@@ -286,17 +309,22 @@ export class Studio {
 
   private resetPreview() { this.previewYaw = this.previewPitch = 0; this.zoom = 1 }
 
+  private get maximumPhotoDetail() {
+    return this.photoMode && (this.quality.selection === 'auto' || this.quality.selection === 'high')
+  }
+
   private applyQuality() {
     const level = this.quality.current
     const ar = this.state === 'ar'
     const choice = this.quality.selection
-    const useLod = this.contextError || (ar ? choice !== 'high' : choice === 'low' || choice === 'medium')
-    const dpr = !ar && !useLod ? 2.4 : level.dpr
-    this.view.setQuality(dpr, level.lod, level.renderScale, useLod)
+    const sharp=this.maximumPhotoDetail && !this.contextError
+    const useLod = this.contextError || (ar ? !sharp && choice !== 'high' : choice === 'low' || choice === 'medium')
+    const dpr = sharp ? 3 : !ar && !useLod ? 2.4 : level.dpr
+    this.view.setQuality(dpr, level.lod, level.renderScale, useLod, sharp)
     this.hands.rate = level.hands
     this.tracking.processingWidth = level.trackSize
     this.tracking.rate = level.trackHz
-    this.camera?.setLowResolution(level.name === 'low')
+    this.camera?.setResolution(sharp ? 'high' : level.name === 'low' ? 'low' : 'standard')
   }
 
   private frame = (now: number) => {
@@ -338,7 +366,7 @@ export class Studio {
     try {
       this.view.draw()
       if (!this.contextError && this.needsGpuSample && this.view.firstRender && this.view.object.visible) this.sampleGpu()
-      if (ar) this.recorder.frame(now, this.video, this.canvas, this.view.width, this.view.height)
+      if (ar) this.recorder.frame(now, this.video, this.canvas, this.view.width, this.view.height,this.camera.videoFrame)
     } catch (error) {
       if (!this.glError) this.log(String(error))
       this.glError = true
@@ -392,7 +420,7 @@ export class Studio {
           status.textContent=transfer.roomTracking ? '实景追踪' : '移动追踪受限'
         }
       }
-      if (!this.contextError && !this.glError && !this.view.loading) {
+      if (!this.contextError && !this.glError && (this.photoMode || !this.view.loading)) {
         this.message(this.photoMode ? this.photoHint() : message)
       }
       const button = el<HTMLButtonElement>('ar-expand')
@@ -477,7 +505,7 @@ export class Studio {
       rendering: { ...stats, longTasks: PerformanceObserver.supportedEntryTypes?.includes('longtask') ? stats.longTasks : 'unavailable',
         activeSplats: Number.isFinite(this.view.activeSplats) ? this.view.activeSplats : 0,
         sourceSplats: asset?.splats ?? 0, assetBytes: asset?.bytes ?? 0, asset: asset?.kind ?? 'unavailable',
-        lodEnabled: this.view.lodEnabled,
+        lodEnabled: this.view.lodEnabled, depthSortRequests:this.view.sortRequests,
         firstFrame: this.view.firstRender, shaderError: this.glError, sampledNonTransparent: this.gpuSample,
         diameter: this.interaction.diameter, reveal: this.interaction.reveal, fieldStrength: this.view.effects.fieldStrength, position: this.interaction.position.toArray(),
         splatRotation: this.interaction.rotation.toArray(), contextLost: this.view.lost,
@@ -506,7 +534,7 @@ export class Studio {
     el('camera-retry').addEventListener('click', () => {
       this.camera.stop()
       el('camera-error').hidden = true
-      void this.camera.start().catch(error => this.showCameraError(CameraManager.error(error)))
+      void this.camera.start().then(()=>this.syncPhotoAsset()).catch(error => this.showCameraError(CameraManager.error(error)))
     })
     el('debug-toggle').addEventListener('click', () => { el('debug').hidden = !el('debug').hidden })
     el('ar-reset').addEventListener('click', () => {
@@ -525,7 +553,7 @@ export class Studio {
       if (this.recorder.active) { void this.stopRecording(); return }
       if (!this.video.videoWidth || this.video.readyState < 2) { toast('摄像头画面就绪后可开始录制。'); return }
       try {
-        this.recorder.start(this.view.width < this.view.height)
+        this.recorder.start(this.view.width < this.view.height,this.maximumPhotoDetail)
         el('ar-record').setAttribute('aria-pressed','true')
         el('ar-record').setAttribute('aria-label','停止录制')
       } catch (error) { toast(String(error)) }
@@ -612,6 +640,8 @@ export class Studio {
     el<HTMLSelectElement>('quality').addEventListener('change', event => {
       this.quality.select((event.target as HTMLSelectElement).value as QualityChoice)
       this.applyQuality()
+      this.showAsset(this.view.asset)
+      void this.syncPhotoAsset()
     })
     document.addEventListener('visibilitychange', () => {
       if (!document.hidden) return

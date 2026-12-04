@@ -45,6 +45,12 @@ SHARP 的网络在 MPS 上运行。报告中的时间覆盖其 `predict_image` �
 - Chrome 端到端用模拟摄像头分别验证 Worker 和主线程匹配。测试分别在聚拢前后将照片完全移出画面，等待超过原跟踪超时后仍完成聚拢、3D 展开和合成录制。逐像素比较合成画面上的原照片区域，确认聚拢后没有黑色遮罩。重置后重新入镜可重新建立锚点。
 - Chrome 用横竖屏的纹理视频验证松手后的全屏 AR 合成、设备转动、环境画面平移与尺度变化。相机位姿随模拟移动更新而模型位置保持固定。场景外的采样区域保持原视频。
 - 竖屏用例验证手与场景重叠时，手掌位置的合成像素与原相机像素相同，手旁仍显示 3D 场景。手移开后场景恢复。播放导出的 MP4 验证指定帧保留手掌像素。此前用真实手部照片回放验证了 MediaPipe 的 21 个关键点和前景合成。
-- Chrome 和 WebKit 分别验证兼容展示页只有原图。Chrome 竖屏合成录制经 ffprobe 确认为 H.264 720×1280 MP4。测试视频和截图分别在 `logs/photo-transfer-record.mp4`、`logs/photo-transfer-held.png`、`logs/photo-transfer-placed.png`。
+- Chrome 和 WebKit 分别验证兼容展示页只有原图。Chrome 极清竖屏合成录制经 ffprobe 确认为 H.264 1080×1920 MP4。测试视频和截图分别在 `logs/photo-transfer-record.mp4`、`logs/photo-transfer-held.png`、`logs/photo-roam-placed.png`。
 - Playwright WebKit 的合成相机权限受限，拍摄端相机测试在 Chrome 完成。实体 iPhone 上的移动漂移、手部轮廓精度、同步程度、手势和帧率尚待实测。
 - 浏览器回归 11 项通过，5 项按浏览器能力或重复覆盖规则跳过，包含真实上传与重建。上一版后端测试 8 项通过，1 项独立的 MPS 压测按配置跳过。
+
+## 极清漫游性能
+
+- 同一示例、同一竖屏 440×956 视窗和 3 倍设备像素比，旧实景 AR 绘制 800,000 个高斯，WebGL 画布为 814×1768。极清模式载入原始 PLY，绘制 1,179,648 个高斯，WebGL 画布为 1320×2868。
+- 浏览器用模拟镜头验证光流在 Worker 和主线程回退均可工作。纯相机平移时深度重排次数保持不变，转动镜头时重新排序。实拍手部合成和竖屏 1080p 导出在相同极清设置下通过。
+- 同一个 Mac Chrome 3 倍像素比视窗和静止模拟相机，启用极清后的短时快照约为 50.2 fps，加入性能优化后约为 59.8 fps。两次 P95 均约为 16.8 毫秒。快照数据和画面对比见 `logs/ultimate-ar-after.json`、`logs/ultimate-ar-optimized.json` 和同名 PNG。实体 iPhone 上的帧率和拖影还待复测。

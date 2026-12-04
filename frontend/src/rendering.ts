@@ -26,7 +26,18 @@ export class SplatSceneManager {
   firstRender = false
   private loadIndex = 0
   private desiredAsset: SceneAsset = 'detail'
+  private loadedAsset?: ReturnType<typeof sceneAsset>
   private useLod = false
+  private rasterBlur=.30
+  private staticDepthSort=false
+  private sizedRenderer?: THREE.WebGLRenderer
+  private readonly sortCamera=new THREE.PerspectiveCamera()
+  private readonly sortDirection=new THREE.Vector3()
+  private readonly sortedDirection=new THREE.Vector3()
+  private sortedMesh?: SplatMesh
+  private sortedVersion=-1
+  private sortInFlight?: SparkRenderer
+  sortRequests=0
   private lodRenderScale = .76
   private previewTravel = .155
   private pending?: SplatMesh
@@ -62,8 +73,9 @@ export class SplatSceneManager {
   private createRenderer() {
     const renderer = new THREE.WebGLRenderer({ canvas: this.canvas, alpha: true, antialias: false, powerPreference: 'high-performance' })
     renderer.setClearColor(0x000000, 0)
-    const spark = new SparkRenderer({ renderer, enableLod: true, lodSplatCount: this.lod, lodRenderScale: this.lodRenderScale,
-      minSortIntervalMs: 22, maxStdDev: Math.sqrt(7), sortRadial: false })
+    const spark = new SparkRenderer({ renderer, autoUpdate:!this.staticDepthSort, enableLod:this.useLod,
+      enableDriveLod:this.useLod, lodSplatCount: this.lod, lodRenderScale: this.lodRenderScale,
+      minSortIntervalMs: 22, maxStdDev: Math.sqrt(7), blurAmount:this.rasterBlur, sortRadial: false })
     return { renderer, spark }
   }
 
@@ -94,12 +106,20 @@ export class SplatSceneManager {
     }
   }
 
-  setQuality(dpr: number, lod: number, lodRenderScale: number, useLod: boolean) {
+  setQuality(dpr: number, lod: number, lodRenderScale: number, useLod: boolean, sharp = false) {
     this.dprCap = dpr
     this.lod = lod
     this.lodRenderScale = lodRenderScale
     this.spark.lodSplatCount = lod
     this.spark.lodRenderScale = lodRenderScale
+    this.spark.blurAmount=this.rasterBlur=sharp ? .15 : .30
+    this.spark.enableLod=this.spark.enableDriveLod=useLod
+    if (this.staticDepthSort !== sharp) {
+      this.staticDepthSort=sharp
+      this.spark.autoUpdate=!sharp
+      this.spark.visible=true
+      this.sortedMesh=undefined
+    }
     if (this.useLod !== useLod) {
       this.useLod = useLod
       if (this.mesh) this.mesh.enableLod = useLod
@@ -112,18 +132,19 @@ export class SplatSceneManager {
     if (this.lost) return
     const width = this.canvas.clientWidth, height = this.canvas.clientHeight
     if (!width || !height) return
+    const dpr=Math.min(this.dprCap, window.devicePixelRatio || 1)
+    if (this.sizedRenderer === this.renderer && this.width === width && this.height === height && this.dpr === dpr) return
     this.width = width
     this.height = height
-    this.dpr = Math.min(this.dprCap, window.devicePixelRatio || 1)
-    this.renderer.setPixelRatio(this.dpr)
-    this.renderer.setSize(width, height, false)
+    this.dpr = dpr
+    this.sizedRenderer=this.renderer
+    this.renderer.setDrawingBufferSize(width,height,dpr)
   }
 
   async load(scene: Scene, preference: SceneAsset = 'detail', progress?: (ratio?: number) => void) {
     const loadIndex = ++this.loadIndex
     this.current = scene
     const asset = sceneAsset(scene, preference)
-    this.desiredAsset = asset.kind
     const meta = scene.metadata
     const [minimum, maximum] = meta.display_bounds
     this.focus.set(meta.center[0], meta.center[1], minimum[2] + .20*(maximum[2]-minimum[2]))
@@ -133,7 +154,7 @@ export class SplatSceneManager {
     this.previewTravel = Math.min(.155, Math.max(.05, minimum[2]) * .23 / this.extent)
     const mesh = new SplatMesh({
       url: asset.url,
-      lod: true, lodAbove: 25_000, nonLod: true, enableLod: this.useLod,
+      lod: asset.kind !== 'original' || this.useLod, lodAbove: 25_000, nonLod: true, enableLod: this.useLod,
       extSplats: asset.kind !== 'mobile', raycastable: false,
       objectModifier: this.effects.modifier,
       onProgress: event => progress?.(event.total > 0 ? event.loaded / event.total : undefined),
@@ -144,6 +165,8 @@ export class SplatSceneManager {
       if (loadIndex !== this.loadIndex || this.lost) { mesh.dispose(); return }
       if (this.mesh) { this.object.remove(this.mesh); this.mesh.dispose() }
       this.mesh = mesh
+      this.desiredAsset = asset.kind
+      this.loadedAsset = asset
       mesh.quaternion.set(1, 0, 0, 0)
       mesh.position.set(-this.focus.x, this.focus.y, this.focus.z)
       this.object.add(mesh)
@@ -166,6 +189,7 @@ export class SplatSceneManager {
       this.mesh.dispose()
     }
     this.mesh = undefined
+    this.loadedAsset = undefined
     this.pending = undefined
     this.bounds = undefined
     this.firstRender = false
@@ -223,13 +247,40 @@ export class SplatSceneManager {
 
   draw() {
     if (this.lost) return
+    if (this.staticDepthSort) this.updateDepthOrder()
     this.renderer.render(this.stage, this.camera)
     if (this.mesh && this.object.visible && (this.spark.geometry as THREE.InstancedBufferGeometry).instanceCount > 0) this.firstRender = true
   }
 
+  private updateDepthOrder() {
+    const spark=this.spark
+    const mesh=this.object.visible ? this.mesh : undefined
+    spark.visible=!!mesh
+    if (!mesh) { this.sortedMesh=undefined; return }
+    if (this.sortInFlight === spark || spark.sorting) return
+    this.camera.getWorldDirection(this.sortDirection)
+    // With view-depth sorting, camera translation adds the same constant to every depth.
+    // Project the live camera every frame while reusing its order until the direction or geometry changes.
+    if (this.sortedMesh === mesh && this.sortedVersion === mesh.version && this.sortedDirection.dot(this.sortDirection)>.99975) return
+    this.sortCamera.copy(this.camera,false)
+    this.sortCamera.updateMatrixWorld(true)
+    this.stage.updateMatrixWorld(true)
+    this.sortInFlight=spark
+    this.sortRequests++
+    const update=spark.update({scene:this.stage,camera:this.sortCamera})
+    this.sortedMesh=mesh
+    this.sortedVersion=mesh.version
+    this.sortedDirection.copy(this.sortDirection)
+    void update.catch(error=>{
+      if (this.spark === spark && !this.lost) this.report(String(error))
+    }).finally(()=>{
+      if (this.sortInFlight === spark) this.sortInFlight=undefined
+    })
+  }
+
   get gl() { return this.renderer.getContext() }
   get activeSplats() { return (this.spark.geometry as THREE.InstancedBufferGeometry).instanceCount }
-  get asset() { return this.current && sceneAsset(this.current, this.desiredAsset) }
+  get asset() { return this.loadedAsset }
   get lodEnabled() { return this.useLod }
   get loading() { return !!this.pending }
 

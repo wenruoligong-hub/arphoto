@@ -1,6 +1,6 @@
 import { Euler, Quaternion, Vector3 } from 'three'
 import { describe, expect, it } from 'vitest'
-import { estimateCameraStep } from '../src/camera-motion'
+import { estimateCameraStep } from '../src/camera-motion-estimator'
 import { intrinsics } from '../src/geometry'
 
 const k=intrinsics(320,180)

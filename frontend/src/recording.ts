@@ -9,6 +9,7 @@ export class ARRecorder {
   private ctx?: CanvasRenderingContext2D
   private chunks: Blob[] = []
   private last = -Infinity
+  private lastVideoFrame?: number
   private pending?: Promise<File>
   private started = 0
   public capturedFrames = 0
@@ -20,22 +21,23 @@ export class ARRecorder {
   get stopping() { return !!this.recorder && this.recorder.state === 'inactive' }
   get elapsed() { return this.started ? (performance.now() - this.started)/1000 : 0 }
 
-  start(portrait: boolean) {
+  start(portrait: boolean, fullHD = false) {
     if (this.active || this.stopping) throw new Error('录制正在进行。')
     const capability = recordingCapability()
     if (!capability.capture || !capability.recorder || capability.mime === 'unavailable') {
       throw new Error('当前浏览器无法合成录屏。可使用 iPhone 控制中心的屏幕录制。')
     }
     this.canvas = document.createElement('canvas')
-    this.canvas.width = portrait ? 720 : 1280
-    this.canvas.height = portrait ? 1280 : 720
+    const [long,short]=fullHD ? [1920,1080] : [1280,720]
+    this.canvas.width = portrait ? short : long
+    this.canvas.height = portrait ? long : short
     this.ctx = this.canvas.getContext('2d', { alpha: false })!
     this.capturedFrames = 0
     this.chunks = []
     try {
       this.stream = this.canvas.captureStream(30)
       const recorder = this.recorder = new MediaRecorder(this.stream, {
-        mimeType: capability.mime, videoBitsPerSecond: 5_000_000,
+        mimeType: capability.mime, videoBitsPerSecond: fullHD ? 12_000_000 : 5_000_000,
       })
       this.pending = new Promise<File>((resolve,reject) => {
         recorder.ondataavailable = event => { if (event.data.size) this.chunks.push(event.data) }
@@ -57,24 +59,25 @@ export class ARRecorder {
       recorder.start(500)
       this.started = performance.now()
       this.last = -Infinity
+      this.lastVideoFrame=undefined
     } catch (error) {
       this.dispose()
       throw error
     }
   }
 
-  frame(now: number, video: HTMLVideoElement, gl: HTMLCanvasElement, viewportWidth: number, viewportHeight: number) {
+  frame(now: number, video: HTMLVideoElement, gl: HTMLCanvasElement, viewportWidth: number, viewportHeight: number, videoFrame?: number) {
     if (!this.active || !this.canvas || !this.ctx || !video.videoWidth || video.readyState < 2 || now - this.last < 29) return
+    if (videoFrame !== undefined && this.lastVideoFrame === videoFrame) return
     const { width, height } = this.canvas
     const camera = cover(video.videoWidth, video.videoHeight, viewportWidth, viewportHeight)
     const target = cover(viewportWidth, viewportHeight, width, height)
     const ctx = this.ctx
-    ctx.fillStyle = '#101418'
-    ctx.fillRect(0, 0, width, height)
     ctx.drawImage(video, camera.x*target.scale+target.x, camera.y*target.scale+target.y,
       video.videoWidth*camera.scale*target.scale, video.videoHeight*camera.scale*target.scale)
     ctx.drawImage(gl, target.x, target.y, viewportWidth*target.scale, viewportHeight*target.scale)
     this.last = now
+    this.lastVideoFrame=videoFrame
     this.capturedFrames++
   }
 

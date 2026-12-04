@@ -61,7 +61,7 @@ export class SplatEffects {
         vec2 border = abs(source.xy * ${inputs.framing} / max(0.001,source.z));
         float edge = max(border.x,border.y);
         float corners = length(border);
-        ${outputs.gsplat}.rgba.a *= (1.0 - smoothstep(0.34,0.52,edge)) * (1.0 - smoothstep(0.47,0.66,corners));
+        ${outputs.gsplat}.rgba.a *= (1.0 - smoothstep(0.43,0.53,edge)) * (1.0 - smoothstep(0.58,0.72,corners));
       }
       ${outputs.gsplat}.rgba.a *= ${inputs.visibility};
     `),

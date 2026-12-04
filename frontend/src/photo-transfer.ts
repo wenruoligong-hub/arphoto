@@ -88,7 +88,7 @@ export class PhotoTransfer {
   snapshot() {
     return { phase:this.shot.phase, photoLocked:this.photoLocked,
       tip:this.shot.tip, visibleHands:this.handMatte.count, position:this.placed ? this.view.object.position.toArray() : undefined,
-      cameraOffset:this.motion.offset.toArray(), motionFrames:this.motion.frames, motionInliers:this.motion.inliers,
+      cameraOffset:this.motion.offset.toArray(), motionFrames:this.motion.frames, motionInliers:this.motion.inliers, motionExecution:this.motion.execution,
       particles:this.particles.points.visible ? this.particles.points.geometry.getAttribute('position').count : 0 }
   }
 

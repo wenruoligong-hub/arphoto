@@ -1,4 +1,4 @@
-import { CanvasTexture, CustomBlending, Mesh, OneMinusSrcAlphaFactor, PlaneGeometry, ShaderMaterial, ZeroFactor } from 'three'
+import { CanvasTexture, CustomBlending, Mesh, OneMinusSrcAlphaFactor, PlaneGeometry, ShaderMaterial, Vector4, ZeroFactor } from 'three'
 import { cover, type Point } from './geometry'
 
 const fingers = [
@@ -33,13 +33,18 @@ function bone(ctx: CanvasRenderingContext2D, from: Point, to: Point, start: numb
   ctx.fill()
 }
 
-function paintHand(ctx: CanvasRenderingContext2D, hand: Point[], width: number, height: number) {
+function paintHand(ctx: CanvasRenderingContext2D, hand: Point[], width: number, height: number, bounds: Vector4) {
   if (hand.length !== 21 || hand.some(point=>!Number.isFinite(point.x) || !Number.isFinite(point.y))) return false
   const wrist=hand[0], middle=hand[9]
   const palmLength=Math.hypot(middle.x-wrist.x,middle.y-wrist.y)
   const palmWidth=Math.max(Math.hypot(hand[5].x-hand[17].x,hand[5].y-hand[17].y),palmLength*.70)
-  const pad=palmWidth*.5
-  if (palmWidth<2 || !hand.some(point=>point.x>=-pad && point.x<=width+pad && point.y>=-pad && point.y<=height+pad)) return false
+  if (palmWidth<2) return false
+  const pad=palmWidth*.40+palmLength*.34+2
+  const x=hand.map(point=>point.x),y=hand.map(point=>point.y)
+  const left=Math.max(0,(Math.min(...x)-pad)/width),right=Math.min(1,(Math.max(...x)+pad)/width)
+  const bottom=Math.max(0,1-(Math.max(...y)+pad)/height),top=Math.min(1,1-(Math.min(...y)-pad)/height)
+  if (left>=right || bottom>=top) return false
+  bounds.set(Math.min(bounds.x,left),Math.min(bounds.y,bottom),Math.max(bounds.z,right),Math.max(bounds.w,top))
 
   const wristEnd={x:wrist.x-(middle.x-wrist.x)*.32,y:wrist.y-(middle.y-wrist.y)*.32}
   bone(ctx,wristEnd,wrist,palmWidth*.31,palmWidth*.33)
@@ -60,6 +65,7 @@ export class HandMatte {
   private readonly canvas=document.createElement('canvas')
   private readonly context=this.canvas.getContext('2d')!
   private readonly texture=new CanvasTexture(this.canvas)
+  private readonly bounds=new Vector4()
   private lastHands?: readonly (readonly Point[])[]
   private width=0
   private height=0
@@ -68,16 +74,17 @@ export class HandMatte {
   count=0
 
   readonly mesh=new Mesh(new PlaneGeometry(2,2),new ShaderMaterial({
-    uniforms:{ handMask:{value:this.texture} },
+    uniforms:{ handMask:{value:this.texture}, bounds:{value:this.bounds} },
     transparent:true, depthTest:false, depthWrite:false,
     // Remove only RGBA in the hand area, revealing the same camera frame under the splat layer.
     blending:CustomBlending, blendSrc:ZeroFactor, blendDst:OneMinusSrcAlphaFactor,
     blendSrcAlpha:ZeroFactor, blendDstAlpha:OneMinusSrcAlphaFactor,
     vertexShader:`
+      uniform vec4 bounds;
       varying vec2 maskUV;
       void main() {
-        maskUV=uv;
-        gl_Position=vec4(position.xy,0.0,1.0);
+        maskUV=mix(bounds.xy,bounds.zw,uv);
+        gl_Position=vec4(maskUV*2.0-1.0,0.0,1.0);
       }`,
     fragmentShader:`
       uniform sampler2D handMask;
@@ -116,7 +123,8 @@ export class HandMatte {
     const crop=cover(inputWidth,inputHeight,w,h)
     const project=(point: Point)=>({x:crop.x+point.x*inputWidth*crop.scale,y:crop.y+point.y*inputHeight*crop.scale})
     this.count=0
-    for (const hand of hands) if (paintHand(ctx,hand.map(project),w,h)) this.count++
+    this.bounds.set(1,1,0,0)
+    for (const hand of hands) if (paintHand(ctx,hand.map(project),w,h,this.bounds)) this.count++
     this.mesh.visible=this.count>0
     if (this.mesh.visible) this.texture.needsUpdate=true
   }

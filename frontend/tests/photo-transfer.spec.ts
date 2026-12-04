@@ -34,7 +34,7 @@ test(`camera-only photo AR renders and records separately from an ordinary photo
     const NativeWorker = window.Worker
     window.Worker = class extends NativeWorker {
       constructor(url: string | URL, options?: WorkerOptions) {
-        if (!useWorker && String(url).includes('marker.worker')) throw new DOMException('Test disables the vision Worker','SecurityError')
+        if (!useWorker && /(?:marker|camera-motion)\.worker/.test(String(url))) throw new DOMException('Test disables the vision Worker','SecurityError')
         super(url,options)
         if (useWorker && String(url).includes('hand.worker')) {
           // Use stationary landmarks to exercise the real pinch detector and subsequent rendering.
@@ -58,7 +58,8 @@ test(`camera-only photo AR renders and records separately from an ordinary photo
         }
       }
     }
-    Object.defineProperty(navigator.mediaDevices,'getUserMedia',{value:async ()=>{
+    Object.defineProperty(navigator.mediaDevices,'getUserMedia',{value:async (constraints: MediaStreamConstraints)=>{
+      ;(window as any).cameraConstraints=constraints.video
       const photo=(window as any).photoFeed
       const canvas=document.createElement('canvas')
       canvas.width=960; canvas.height=540
@@ -129,6 +130,7 @@ test(`camera-only photo AR renders and records separately from an ordinary photo
   const tracking=(await diagnostics()).tracking
   expect(tracking.mode).toBe('Photo transfer')
   expect(tracking.execution).toBe(useWorker ? 'worker' : 'main')
+  expect(await page.evaluate(()=>(window as any).cameraConstraints.width.ideal)).toBe(1920)
   expect(await page.evaluate(()=>(window as any).orientationRequests)).toBe(1)
   const rotate=(alpha: number, beta: number)=>page.evaluate(({alpha,beta})=>{
     window.dispatchEvent(new DeviceOrientationEvent('deviceorientation',{alpha,beta,gamma:0}))
@@ -181,13 +183,15 @@ test(`camera-only photo AR renders and records separately from an ordinary photo
   if (useWorker) await page.evaluate(()=>{ (window as any).fingersPinched=false })
   else await page.mouse.click(region.width*.73,region.height*.52)
   await expect.poll(async ()=>(await diagnostics()).photoTransfer?.phase).toBe('placed')
-  await expect.poll(async ()=>(await diagnostics()).rendering.activeSplats).toBeGreaterThan(1000)
+  await expect.poll(async ()=>(await diagnostics()).rendering.asset,{timeout:60_000}).toBe('original')
+  await expect.poll(async ()=>(await diagnostics()).rendering.activeSplats,{timeout:30_000}).toBe(1179648)
   if (useWorker) {
     await page.evaluate(()=>{ (window as any).removeHand=true })
     await expect.poll(async ()=>(await diagnostics()).photoTransfer.visibleHands).toBe(0)
   }
   const data=await diagnostics()
   expect(data.rendering.shaderError).toBe(false)
+  expect(data.rendering.lodEnabled).toBe(false)
   const anchor=data.photoTransfer.position
   expect(anchor).toHaveLength(3)
   const sceneOpened=await clip(.25,.48)
@@ -216,14 +220,19 @@ test(`camera-only photo AR renders and records separately from an ordinary photo
     await page.screenshot({path: new URL('logs/photo-roam-placed.png',root).pathname})
     await rotate(22,78)
     await expect.poll(async ()=>(await diagnostics()).tracking.quaternion).not.toEqual(data.tracking.quaternion)
+    await expect.poll(async ()=>(await diagnostics()).rendering.depthSortRequests).toBeGreaterThan(data.rendering.depthSortRequests)
     expect(await clip(.25,.48)).not.toEqual(sceneOpened)
     expect((await diagnostics()).photoTransfer.position).toEqual(anchor)
     await rotate(15,82)
   }
   await expect.poll(async ()=>(await diagnostics()).photoTransfer.motionFrames).toBeGreaterThan(1)
+  expect((await diagnostics()).photoTransfer.motionExecution).toBe(useWorker ? 'worker' : 'main')
+  await page.waitForTimeout(240)
+  const sortsBeforeMove=(await diagnostics()).rendering.depthSortRequests
   await page.evaluate(()=>{ (window as any).moveAt=performance.now() })
   await expect.poll(async ()=>Math.hypot(...(await diagnostics()).photoTransfer.cameraOffset)).toBeGreaterThan(.095)
   expect((await diagnostics()).photoTransfer.position).toEqual(anchor)
+  expect((await diagnostics()).rendering.depthSortRequests).toBe(sortsBeforeMove)
   await page.waitForFunction(()=>performance.now()-(window as any).moveAt>1450)
   expect(await clip(.25,.48)).not.toEqual(sceneOpened)
   const palm={x:480,y:245}
@@ -281,6 +290,9 @@ test(`camera-only photo AR renders and records separately from an ordinary photo
     },{point:cameraPoint(palm),width:region.width,height:region.height})
     const sourceColor=await rawCamera(palm)
     expect(color.reduce((difference,value,i)=>difference+Math.abs(value-sourceColor[i]),0)).toBeLessThan(28)
+    expect(await page.locator('#record-preview').evaluate(video=>[
+      (video as HTMLVideoElement).videoWidth,(video as HTMLVideoElement).videoHeight,
+    ])).toEqual([1080,1920])
   }
   const [download]=await Promise.all([
     page.waitForEvent('download'), page.getByRole('link',{name:'下载',exact:true}).click(),
