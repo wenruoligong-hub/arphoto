@@ -316,7 +316,7 @@ export class Studio {
       const valid = !!pose && state !== 'LOST'
       if (pose) this.view.tracked(pose, this.tracking.calibration)
       if (this.photoMode) {
-        this.transfer?.update(now,dt,valid ? this.tracking.getPhotoQuad() : undefined,this.tracking.calibration,this.hands.hand)
+        this.transfer?.update(now,dt,this.video,valid ? this.tracking.getPhotoQuad() : undefined,this.tracking.calibration,this.hands.hand)
         if (this.transfer?.photoLocked) this.tracking.holdPhotoAnchor()
       }
       else this.interaction.update(now,dt,valid,state === 'TRACKING' ? this.hands.hand : undefined,this.tracking.calibration)
@@ -336,7 +336,7 @@ export class Studio {
         this.view.mesh?.updateVersion()
     }
     try {
-      this.view.draw(this.transfer?.upperHalf)
+      this.view.draw()
       if (!this.contextError && this.needsGpuSample && this.view.firstRender && this.view.object.visible) this.sampleGpu()
       if (ar) this.recorder.frame(now, this.video, this.canvas, this.view.width, this.view.height)
     } catch (error) {
@@ -386,6 +386,11 @@ export class Studio {
         const locked=!!this.transfer?.photoLocked
         status.dataset.state=locked ? 'TRACKING' : 'LOST'
         status.textContent=locked ? '照片已识别' : '寻找展示照片'
+        const transfer=this.transfer
+        if (transfer?.shot.phase === 'placed') {
+          status.dataset.state=transfer.roomTracking ? 'TRACKING' : 'LIMITED'
+          status.textContent=transfer.roomTracking ? '实景追踪' : '移动追踪受限'
+        }
       }
       if (!this.contextError && !this.glError && !this.view.loading) {
         this.message(this.photoMode ? this.photoHint() : message)
@@ -425,7 +430,7 @@ export class Studio {
       case 'gathering': return '照片粒子正在聚到指尖'
       case 'held': return '松开手指展开 3D 场景，也可轻点画面'
       case 'launching': return '3D 场景正在展开'
-      case 'placed': return this.tracking.imu.hasOrientation ? '把手伸到上半屏，可转动手机查看' : '把手伸到上半屏，可拖动场景查看'
+      case 'placed': return transfer.roomTracking ? '移动拍摄手机，在实景中查看 3D 场景' : '让有纹理的地面或墙面进入镜头'
     }
   }
 
@@ -652,10 +657,7 @@ export class Studio {
     this.activePointers.set(event.pointerId, point)
     const dx = point.x-previous.x, dy = point.y-previous.y
     this.pointerTravel += Math.hypot(dx,dy)
-    if (this.photoMode) {
-      if (this.transfer?.upperHalf && previous.y<.5 && this.activePointers.size === 1) this.transfer.dragView(dx,dy)
-      return
-    }
+    if (this.photoMode) return
     if (this.activePointers.size >= 2) {
       const spread = this.spread()
       const ratio = this.pinchDistance > 8 ? spread/this.pinchDistance : 1

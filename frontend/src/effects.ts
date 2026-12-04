@@ -1,5 +1,5 @@
 import { dyno } from '@sparkjsdev/spark'
-import { Vector3 } from 'three'
+import { Vector2, Vector3 } from 'three'
 
 export class SplatEffects {
   private readonly reveal = dyno.dynoFloat(1)
@@ -11,13 +11,14 @@ export class SplatEffects {
   private readonly fieldTime = dyno.dynoFloat(0)
   private readonly edge = dyno.dynoFloat(0)
   private readonly compact = dyno.dynoFloat(.60)
+  private readonly framing = dyno.dynoVec2(new Vector2())
   get fieldStrength() { return this.strength.value }
   readonly modifier = new dyno.Dyno({
     inTypes: { gsplat: dyno.Gsplat, reveal: 'float', focus: 'vec3', hand: 'vec3',
-      radius: 'float', strength: 'float', visibility: 'float', fieldTime: 'float', edge: 'float', compact: 'float' },
+      radius: 'float', strength: 'float', visibility: 'float', fieldTime: 'float', edge: 'float', compact: 'float', framing: 'vec2' },
     outTypes: { gsplat: dyno.Gsplat },
     inputs: { reveal: this.reveal, focus: this.focus, hand: this.hand,
-      radius: this.radius, strength: this.strength, visibility: this.visibility, fieldTime: this.fieldTime, edge: this.edge, compact: this.compact },
+      radius: this.radius, strength: this.strength, visibility: this.visibility, fieldTime: this.fieldTime, edge: this.edge, compact: this.compact, framing:this.framing },
     globals: () => [`
       float spatialRandom(uint n) {
         n ^= n >> 16u;
@@ -55,15 +56,24 @@ export class SplatEffects {
         float edgeDistance = length((${inputs.gsplat}.center - ${inputs.focus}).xy) / ${inputs.edge};
         ${outputs.gsplat}.rgba.a *= mix(1.0, 0.54, smoothstep(0.48, 0.86, edgeDistance));
       }
+      if (${inputs.framing}.x > 0.0) {
+        vec3 source = ${inputs.gsplat}.center;
+        vec2 border = abs(source.xy * ${inputs.framing} / max(0.001,source.z));
+        float edge = max(border.x,border.y);
+        float corners = length(border);
+        ${outputs.gsplat}.rgba.a *= (1.0 - smoothstep(0.34,0.52,edge)) * (1.0 - smoothstep(0.47,0.66,corners));
+      }
       ${outputs.gsplat}.rgba.a *= ${inputs.visibility};
     `),
   })
 
-  update(focus: Vector3, hand: Vector3, radius: number, strength: number, reveal: number, visibility: number, time: number, edge = 0, compact = .60) {
+  update(focus: Vector3, hand: Vector3, radius: number, strength: number, reveal: number, visibility: number, time: number, edge = 0, compact = .60, framing?: Vector2) {
     const changed = Math.abs(this.reveal.value-reveal) > 1e-5 || Math.abs(this.visibility.value-visibility) > 2e-4
       || Math.abs(this.edge.value-edge) > 1e-5 || this.compact.value !== compact || strength > 0 || this.strength.value > 0
+      || this.framing.value.x !== (framing?.x ?? 0) || this.framing.value.y !== (framing?.y ?? 0)
     this.edge.value = edge
     this.compact.value = compact
+    this.framing.value.set(framing?.x ?? 0,framing?.y ?? 0)
     this.focus.value.copy(focus)
     this.hand.value.copy(hand)
     this.radius.value = Math.max(.001, radius)

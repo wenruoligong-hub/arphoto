@@ -39,7 +39,7 @@ function paintHand(ctx: CanvasRenderingContext2D, hand: Point[], width: number, 
   const palmLength=Math.hypot(middle.x-wrist.x,middle.y-wrist.y)
   const palmWidth=Math.max(Math.hypot(hand[5].x-hand[17].x,hand[5].y-hand[17].y),palmLength*.70)
   const pad=palmWidth*.5
-  if (palmWidth<2 || !hand.some(point=>point.x>=-pad && point.x<=width+pad && point.y>=-pad && point.y<=height/2+pad)) return false
+  if (palmWidth<2 || !hand.some(point=>point.x>=-pad && point.x<=width+pad && point.y>=-pad && point.y<=height+pad)) return false
 
   const wristEnd={x:wrist.x-(middle.x-wrist.x)*.32,y:wrist.y-(middle.y-wrist.y)*.32}
   bone(ctx,wristEnd,wrist,palmWidth*.31,palmWidth*.33)

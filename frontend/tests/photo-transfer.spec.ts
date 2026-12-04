@@ -26,7 +26,7 @@ test(`camera-only photo AR renders and records separately from an ordinary photo
       [475,153],[474,121],[473,102],[472,88],
       [494,155],[498,130],[500,115],[503,101],
       [514,168],[524,147],[532,133],[537,120],
-    ]
+    ].map(([x,y])=>[x,y+55])
     Object.defineProperty(DeviceOrientationEvent,'requestPermission',{value:async ()=>{
       ;(window as any).orientationRequests=((window as any).orientationRequests ?? 0)+1
       return useWorker ? 'granted' : 'denied'
@@ -66,10 +66,23 @@ test(`camera-only photo AR renders and records separately from an ordinary photo
       const img=new Image()
       img.src=photo
       await img.decode()
+      const wall=document.createElement('canvas')
+      wall.width=960; wall.height=540
+      const wallContext=wall.getContext('2d')!
+      wallContext.fillStyle='#5f687d'; wallContext.fillRect(0,0,960,540)
+      for (let y=14;y<525;y+=34) {
+        for (let x=14;x<945;x+=39) {
+          wallContext.fillStyle=`hsl(${(x*17+y*11)%360} 22% ${24+(x*y)%37}%)`
+          wallContext.fillRect(x+(y*11)%19,y+(x*7)%16,12+x%9,11+y%7)
+        }
+      }
       const w=useWorker ? 205 : 322, h=w*img.naturalHeight/img.naturalWidth
       const x=useWorker ? 380 : 240, y=useWorker ? 132 : 74
       const draw=()=>{
+        const progress=(window as any).moveAt === undefined ? 0 : Math.min(1,(performance.now()-(window as any).moveAt)/1200)
+        const zoom=1+.115*progress
         ctx.fillStyle='#5f687d'; ctx.fillRect(0,0,960,540)
+        ctx.drawImage(wall,480*(1-zoom)-35*progress,270*(1-zoom),960*zoom,540*zoom)
         if (!(window as any).sourcePhotoHidden) {
           ctx.fillStyle='#1c2229'; ctx.fillRect(x-21,y-19,w+42,h+218)
           ctx.drawImage(img,x,y,w,h)
@@ -86,7 +99,7 @@ test(`camera-only photo AR renders and records separately from an ordinary photo
             ctx.stroke()
           }
           ctx.beginPath()
-          ctx.ellipse(483,192,33,34,-.25,0,2*Math.PI)
+          ctx.ellipse(483,247,33,34,-.25,0,2*Math.PI)
           ctx.fill()
         }
       }
@@ -161,16 +174,23 @@ test(`camera-only photo AR renders and records separately from an ordinary photo
     x:Math.round(region.x+region.width*.03),y:Math.round(region.y+region.height*fractionTop),
     width:Math.round(region.width*.9),height:Math.round(region.height*fractionHeight),
   }})
-  const upperBefore=await clip(.15,.33)
-  const lowerBefore=await clip(.54,.30)
+  const beforeModel=await clip(.25,.48)
+  const roomCorner=()=>page.screenshot({clip:{x:Math.round(region.x+region.width*.025),
+    y:Math.round(region.y+region.height*.87),width:9,height:9}})
+  const roomBefore=await roomCorner()
   if (useWorker) await page.evaluate(()=>{ (window as any).fingersPinched=false })
   else await page.mouse.click(region.width*.73,region.height*.52)
   await expect.poll(async ()=>(await diagnostics()).photoTransfer?.phase).toBe('placed')
   await expect.poll(async ()=>(await diagnostics()).rendering.activeSplats).toBeGreaterThan(1000)
+  if (useWorker) {
+    await page.evaluate(()=>{ (window as any).removeHand=true })
+    await expect.poll(async ()=>(await diagnostics()).photoTransfer.visibleHands).toBe(0)
+  }
   const data=await diagnostics()
   expect(data.rendering.shaderError).toBe(false)
-  expect(data.photoTransfer.upperHalf).toBe(true)
-  const upperOpened=await clip(.15,.33)
+  const anchor=data.photoTransfer.position
+  expect(anchor).toHaveLength(3)
+  const sceneOpened=await clip(.25,.48)
   const covered=await page.evaluate(async ({before,after})=>{
     const canvas=document.createElement('canvas')
     const context=canvas.getContext('2d')!
@@ -188,25 +208,25 @@ test(`camera-only photo AR renders and records separately from an ordinary photo
       if (Math.abs(first[i]-second[i])+Math.abs(first[i+1]-second[i+1])+Math.abs(first[i+2]-second[i+2])>20) changed++
     }
     return changed/(first.length/4)
-  },{before:upperBefore.toString('base64'),after:upperOpened.toString('base64')})
-  expect(covered).toBeGreaterThan(.85)
-  expect(await clip(.54,.30)).toEqual(lowerBefore)
+  },{before:beforeModel.toString('base64'),after:sceneOpened.toString('base64')})
+  expect(covered).toBeGreaterThan(.19)
+  expect(await roomCorner()).toEqual(roomBefore)
   expect(errors).toEqual([])
   if (useWorker) {
-    await page.screenshot({path: new URL('logs/photo-transfer-placed.png',root).pathname})
-    await rotate(37,75)
-    await expect.poll(async ()=>Math.abs((await diagnostics()).photoTransfer.viewAngles[0])).toBeGreaterThan(.10)
-    await expect.poll(async ()=>Math.abs((await diagnostics()).photoTransfer.viewAngles[1])).toBeGreaterThan(.015)
-  } else {
-    await page.mouse.move(region.width*.4,region.height*.3)
-    await page.mouse.down()
-    await page.mouse.move(region.width*.68,region.height*.29,{steps:4})
-    await page.mouse.up()
-    await expect.poll(async ()=>Math.abs((await diagnostics()).photoTransfer.viewAngles[0])).toBeGreaterThan(.10)
+    await page.screenshot({path: new URL('logs/photo-roam-placed.png',root).pathname})
+    await rotate(22,78)
+    await expect.poll(async ()=>(await diagnostics()).tracking.quaternion).not.toEqual(data.tracking.quaternion)
+    expect(await clip(.25,.48)).not.toEqual(sceneOpened)
+    expect((await diagnostics()).photoTransfer.position).toEqual(anchor)
+    await rotate(15,82)
   }
-  expect(await clip(.15,.33)).not.toEqual(upperOpened)
-  expect(await clip(.54,.30)).toEqual(lowerBefore)
-  const palm={x:480,y:190}
+  await expect.poll(async ()=>(await diagnostics()).photoTransfer.motionFrames).toBeGreaterThan(1)
+  await page.evaluate(()=>{ (window as any).moveAt=performance.now() })
+  await expect.poll(async ()=>Math.hypot(...(await diagnostics()).photoTransfer.cameraOffset)).toBeGreaterThan(.095)
+  expect((await diagnostics()).photoTransfer.position).toEqual(anchor)
+  await page.waitForFunction(()=>performance.now()-(window as any).moveAt>1450)
+  expect(await clip(.25,.48)).not.toEqual(sceneOpened)
+  const palm={x:480,y:245}
   const cameraPoint=(point: {x:number;y:number})=>({
     x:region.x+(region.width-960*scale)/2+point.x*scale,
     y:region.y+(region.height-540*scale)/2+point.y*scale,
@@ -229,7 +249,7 @@ test(`camera-only photo AR renders and records separately from an ordinary photo
     await expect.poll(async ()=>(await diagnostics()).photoTransfer.visibleHands).toBe(1)
     await expect.poll(()=>rawCamera(palm)).not.toEqual(unobstructed)
     await expect.poll(()=>compositePixel(palm)).toEqual(await rawCamera(palm))
-    const besideHand={x:551,y:180}
+    const besideHand={x:551,y:241}
     expect(await compositePixel(besideHand)).not.toEqual(await rawCamera(besideHand))
     await page.screenshot({path: new URL('logs/photo-transfer-hand-overlay.png',root).pathname})
     await page.evaluate(()=>{

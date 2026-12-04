@@ -2,7 +2,7 @@ import * as THREE from 'three'
 import { SparkRenderer, SplatMesh } from '@sparkjsdev/spark'
 import { sceneAsset, type Scene, type SceneAsset } from './api'
 import { SplatEffects } from './effects'
-import { cover, projection, type Intrinsics, type Pose } from './geometry'
+import { cover, projection, type Intrinsics, type Point, type Pose } from './geometry'
 
 export class SplatSceneManager {
   readonly camera = new THREE.PerspectiveCamera(50, 1, .02, 100)
@@ -172,14 +172,12 @@ export class SplatSceneManager {
     if (clear) this.current = undefined
   }
 
-  preview(yaw: number, pitch: number, zoom: number, upperHalf = false, roll = 0) {
+  preview(yaw: number, pitch: number, zoom: number) {
     if (!this.current || !this.mesh) return
     const { image_size: [width, height], focal_px: focal } = this.current.metadata
-    const targetHeight = upperHalf ? this.height / 2 : this.height
-    const fit = upperHalf ? Math.max(this.width / width,targetHeight / height) * 1.15
-      : Math.min(this.width / width,targetHeight / height)
+    const fit = Math.min(this.width / width,this.height / height)
     const k = { width, height, fx: focal * zoom, fy: focal * zoom, cx: width / 2, cy: height / 2 }
-    projection(k, { scale: fit, x: (this.width-width*fit)/2, y: (targetHeight-height*fit)/2,
+    projection(k, { scale: fit, x: (this.width-width*fit)/2, y: (this.height-height*fit)/2,
       width: this.width, height: this.height }, this.camera.projectionMatrix, .005, 80)
     this.camera.projectionMatrixInverse.copy(this.camera.projectionMatrix).invert()
     this.object.position.set(0, 0, 0)
@@ -194,7 +192,6 @@ export class SplatSceneManager {
     this.previewTarget.addScaledVector(this.previewOffset, .24)
     this.camera.up.set(0, 1, 0)
     this.camera.lookAt(this.previewTarget)
-    if (upperHalf) this.camera.rotateZ(roll)
     this.camera.updateMatrixWorld(true)
   }
 
@@ -207,19 +204,26 @@ export class SplatSceneManager {
     this.camera.updateMatrixWorld(true)
   }
 
-  draw(upperHalf = false) {
+  placeInView(point: Point, k: Intrinsics) {
+    if (!this.current || !this.mesh) return
+    const {image_size:[width,height],focal_px:focal}=this.current.metadata
+    const fit=Math.min(this.width*.87/width,this.height*.78/height)
+    const crop=cover(k.width,k.height,this.width,this.height)
+    const depth=2.1
+    const scale=depth*focal*fit/(k.fx*crop.scale*Math.max(.05,this.focus.z))
+    const u=(point.x*this.width-crop.x)/crop.scale, v=(point.y*this.height-crop.y)/crop.scale
+    this.object.position.set(
+      depth*(u-k.cx)/k.fx+this.focus.x*scale,
+      depth*(k.cy-v)/k.fy-this.focus.y*scale,
+      -depth,
+    ).applyQuaternion(this.camera.quaternion).add(this.camera.position)
+    this.object.quaternion.copy(this.camera.quaternion)
+    this.object.scale.setScalar(scale)
+  }
+
+  draw() {
     if (this.lost) return
-    if (upperHalf) {
-      // Keep the lower half transparent for both the live camera and the recorder.
-      this.renderer.clear()
-      this.renderer.setScissor(0,this.height/2,this.width,this.height/2)
-      this.renderer.setScissorTest(true)
-    }
-    try {
-      this.renderer.render(this.stage, this.camera)
-    } finally {
-      if (upperHalf) this.renderer.setScissorTest(false)
-    }
+    this.renderer.render(this.stage, this.camera)
     if (this.mesh && this.object.visible && (this.spark.geometry as THREE.InstancedBufferGeometry).instanceCount > 0) this.firstRender = true
   }
 
