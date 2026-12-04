@@ -22,38 +22,36 @@ export class PhotoTransfer {
   private readonly ndc=new Vector2()
   private readonly targetNdc=new Vector3()
   private readonly particles: PhotoParticles
-  private quad?: Quad
+  private photoDepth?: number
   private thrown=false
-  private gestureReady=false
   private diameter=.32
-  private visibility=0
   private depth?: { photo: number; destination: number }
 
   constructor(private readonly view: SplatSceneManager, photo: HTMLImageElement) {
     this.particles=new PhotoParticles(photo)
-    view.stage.add(this.particles.screenMask,this.particles.points)
+    view.stage.add(this.particles.points)
   }
 
-  get photoLocked() { return !!this.quad && this.gestureReady }
+  get photoLocked() { return this.photoDepth !== undefined }
 
   reset() {
     this.shot.reset()
+    this.photoDepth=undefined
     this.thrown=false
     this.depth=undefined
-    this.visibility=0
     this.view.object.visible=false
   }
 
   tap(point: Point, now: number) {
-    if (!this.photoLocked || !this.quad) return
+    if (!this.photoLocked) return
     if (this.shot.phase === 'ready') {
-      this.shot.grab(point,this.quad,now,this.view.width/this.view.height,'touch',true)
+      this.shot.grab(point,now,'touch',true)
     } else if (this.shot.phase === 'held') {
       this.shot.launch(point,now)
     }
   }
 
-  update(now: number, dt: number, videoQuad: Quad | undefined, k: Intrinsics, tracked: boolean, hand?: HandSample) {
+  update(now: number, videoQuad: Quad | undefined, k: Intrinsics, hand?: HandSample) {
     const { view, shot }=this
     const aspect=view.width/view.height
     const crop=cover(k.width,k.height,view.width,view.height)
@@ -61,17 +59,19 @@ export class PhotoTransfer {
       const ndc=videoToNdc(point,k,crop,this.ndc)
       return { x:(ndc.x+1)/2,y:(1-ndc.y)/2 }
     }
-    const quad=videoQuad?.map(toScreen) as Quad | undefined
-    this.quad=quad && usablePhoto(quad,1,1,.12) ? quad : undefined
-    this.gestureReady=tracked
-    shot.update(now,this.photoLocked ? this.quad : undefined,hand && {
+    if (!this.photoLocked && videoQuad) {
+      const quad=videoQuad.map(toScreen) as Quad
+      if (usablePhoto(quad,1,1,.12) && this.particles.setSource(quad))
+        this.photoDepth=Math.max(.12,-this.cameraSpace.set(0,0,0).applyMatrix4(view.camera.matrixWorldInverse).z)
+    }
+    shot.update(now,this.photoLocked,hand && {
       time:hand.time, point:toScreen(hand.pinch), identity:hand.handedness, gesture:hand.gesture,
     },aspect)
 
-    if (shot.phase === 'launching' && !this.thrown) {
+    if (shot.phase === 'launching' && !this.thrown && this.photoDepth !== undefined) {
       const camera=view.camera
       camera.getWorldDirection(this.cameraDirection)
-      const photoDepth=Math.max(.12,-this.cameraSpace.set(0,0,0).applyMatrix4(camera.matrixWorldInverse).z)
+      const photoDepth=this.photoDepth
       const destinationDepth=Math.max(photoDepth*2.65,photoDepth+.60)
       this.photoCenter.copy(camera.position).addScaledVector(this.cameraDirection,photoDepth)
       const sourcePlane=this.projector.through(this.photoCenter,camera,.88)
@@ -94,10 +94,9 @@ export class PhotoTransfer {
     const active=this.thrown && (shot.phase === 'launching' || shot.phase === 'placed')
     const projected=active ? this.targetNdc.copy(this.end).project(view.camera) : undefined
     const target=projected && projected.z<1 ? {x:(projected.x+1)/2,y:(1-projected.y)/2} : shot.destination
-    this.particles.update(this.quad,shot,now,aspect,view.dpr,target)
+    this.particles.update(shot,now,aspect,view.dpr,target)
     const flight=shot.phase === 'launching'
-    this.visibility+=(Number(active && (tracked || flight))-this.visibility)*(1-Math.exp(-dt*12))
-    view.object.visible=active && this.visibility>.015
+    view.object.visible=active
     view.shadow.visible=false
     if (!active) return
     const t=flight ? shot.progress(now) : 1
@@ -105,7 +104,7 @@ export class PhotoTransfer {
     const reveal=ease(Math.max(0,(t-.42)/.58))
     view.object.scale.setScalar(this.diameter*(.17+.83*reveal)/view.extent)
     if (view.effects.update(view.focus,view.localHand,1,0,reveal,
-      this.visibility*reveal,now,view.extent,.018)) view.mesh?.updateVersion()
+      reveal,now,view.extent,.018)) view.mesh?.updateVersion()
   }
 
   snapshot() {

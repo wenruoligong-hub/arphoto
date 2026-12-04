@@ -1,7 +1,7 @@
 import { Euler, Matrix4, Quaternion, Vector3 } from 'three'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { cover, intrinsics, makePoseEstimator, projection, videoToNdc } from '../src/geometry'
-import { trackingState } from '../src/tracking'
+import { OrientationAssist, trackingState } from '../src/tracking'
 
 describe('full perspective pose and camera cover', () => {
   it('matches pixel projection with landscape video covered by portrait canvas', () => {
@@ -44,6 +44,27 @@ describe('full perspective pose and camera cover', () => {
     expect(trackingState(490,false)).toBe('LOST')
     expect(trackingState(5,true)).toBe('RELOCALIZING')
     expect(trackingState(5,false)).toBe('TRACKING')
+  })
+
+  it('supports a full camera turn after locking a photo anchor', async () => {
+    const browser = Object.assign(new EventTarget(), { DeviceOrientationEvent: Event, screen: { orientation: { angle: 0 } } })
+    const sensor = new OrientationAssist()
+    const start = new Quaternion()
+    const out = new Quaternion()
+    const turn = (alpha: number) => browser.dispatchEvent(Object.assign(new Event('deviceorientation'), { alpha, beta: 0, gamma: 0 }))
+    vi.stubGlobal('window',browser)
+    try {
+      await sensor.enable()
+      turn(20)
+      // Permission may be granted after the photo is locked. The first reading sets the basis.
+      expect(sensor.predict(out,start,Infinity).angleTo(start)).toBeCloseTo(0)
+      turn(65)
+      expect(sensor.predict(out,start,Infinity).angleTo(start)).toBeCloseTo(Math.PI/4)
+      expect(sensor.predict(out,start).angleTo(start)).toBeCloseTo(.20)
+    } finally {
+      sensor.stop()
+      vi.unstubAllGlobals()
+    }
   })
 })
 

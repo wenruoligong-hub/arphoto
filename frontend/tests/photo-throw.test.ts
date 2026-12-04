@@ -2,7 +2,6 @@ import { describe, expect, it } from 'vitest'
 import { photoHomography, type Quad } from '../src/photo-geometry'
 import { GATHER_MS, LAUNCH_MS, PhotoThrow, type ThrowHand } from '../src/photo-throw'
 
-const quad: Quad=[{x:.24,y:.27},{x:.57,y:.27},{x:.57,y:.63},{x:.24,y:.63}]
 const hand=(time: number,x: number,y: number,gesture: ThrowHand['gesture'],identity='Right') =>
   ({time,point:{x,y},gesture,identity})
 
@@ -17,43 +16,42 @@ describe('two-phone photographs',()=>{
     }
   })
 
-  it('ignores a remote pinch and launches a close pinch only after an outward flick',()=>{
+  it('waits for an anchor, then accepts a pinch anywhere and uses the direction of the flick',()=>{
     const shot=new PhotoThrow()
-    shot.update(100,quad,hand(100,.95,.05,'PINCH'),1)
+    shot.update(100,false,hand(100,.85,.24,'PINCH'),1)
     expect(shot.phase).toBe('ready')
-    shot.update(200,quad,hand(200,.61,.44,'PINCH'),1)
+    shot.update(200,true,hand(200,.85,.24,'PINCH_HOLD'),1)
     expect(shot.phase).toBe('gathering')
-    shot.update(390,quad,hand(390,.74,.44,'PINCH_HOLD','Left'),1)
-    expect(shot.tip.x).toBeCloseTo(.61)
-    shot.update(640,quad,hand(640,.61,.44,'PINCH_HOLD'),1)
-    shot.update(200+GATHER_MS,quad,hand(760,.62,.44,'PINCH_HOLD'),1)
+    shot.update(390,true,hand(390,.74,.44,'PINCH_HOLD','Left'),1)
+    expect(shot.tip.x).toBeCloseTo(.85)
+    shot.update(640,true,hand(640,.85,.24,'PINCH_HOLD'),1)
+    shot.update(200+GATHER_MS,true,hand(760,.86,.24,'PINCH_HOLD'),1)
     expect(shot.phase).toBe('held')
-    shot.update(810,quad,hand(810,.59,.45,'PINCH_HOLD'),1)
+    shot.update(810,true,hand(810,.83,.25,'PINCH_HOLD'),1)
     expect(shot.phase).toBe('held')
-    shot.update(875,quad,hand(875,.75,.43,'PINCH_HOLD'),1)
+    shot.update(875,true,hand(875,.69,.25,'PINCH_HOLD'),1)
     expect(shot.phase).toBe('launching')
-    expect(shot.destination.x).toBeGreaterThan(.75)
-    shot.update(875+LAUNCH_MS,quad,undefined,1)
+    expect(shot.destination.x).toBeLessThan(.69)
+    shot.update(875+LAUNCH_MS,true,undefined,1)
     expect(shot.phase).toBe('placed')
   })
 
   it('resets a lost hand before throwing',()=>{
     const shot=new PhotoThrow()
-    shot.update(100,quad,hand(100,.61,.44,'PINCH'),1)
-    shot.update(1000,quad,undefined,1)
+    shot.update(100,true,hand(100,.61,.44,'PINCH'),1)
+    shot.update(1000,true,undefined,1)
     expect(shot.phase).toBe('ready')
   })
 
-  it('accepts a pinch made during detection and carries through brief photo occlusion',()=>{
+  it('throws after the fingers open and the hand moves away from the pinch point',()=>{
     const shot=new PhotoThrow()
-    shot.update(100,undefined,hand(100,.61,.44,'PINCH'),1)
-    shot.update(180,quad,hand(180,.61,.44,'PINCH_HOLD'),1)
+    shot.update(180,true,hand(180,.61,.44,'PINCH'),1)
     expect(shot.phase).toBe('gathering')
-    shot.update(180+GATHER_MS,undefined,hand(740,.61,.44,'PINCH_HOLD'),1)
+    shot.update(180+GATHER_MS,true,hand(740,.61,.44,'PINCH_HOLD'),1)
     expect(shot.phase).toBe('held')
-    shot.update(790,undefined,hand(790,.63,.44,'RELEASE'),1)
+    shot.update(790,true,hand(790,.63,.44,'RELEASE'),1)
     expect(shot.phase).toBe('held')
-    shot.update(870,undefined,hand(870,.79,.43,'OPEN_PALM'),1)
+    shot.update(870,true,hand(870,.79,.43,'OPEN_PALM'),1)
     expect(shot.phase).toBe('launching')
   })
 })
@@ -73,7 +71,7 @@ it('derives the pinch from landmarks and holds it through a throw without openin
     const hand=estimator.update({landmarks:[landmarks],worldLandmarks:[],
       handedness:[[{categoryName:'Right',displayName:'Right',score:1,index:0}]],
       handednesses:[]},time,1)!
-    shot.update(time,quad,{time,point:hand.pinch,gesture:hand.gesture,identity:hand.handedness},1)
+    shot.update(time,true,{time,point:hand.pinch,gesture:hand.gesture,identity:hand.handedness},1)
   }
   sample(100,.61,false)
   for (let t=150;t<=1000;t+=50) sample(t,.61,true)

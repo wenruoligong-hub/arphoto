@@ -65,12 +65,13 @@ export class OrientationAssist {
   anchor() {
     if (this.current) (this.reference ??= new Quaternion()).copy(this.current)
   }
-  predict(out: Quaternion, visual: Quaternion) {
+  predict(out: Quaternion, visual: Quaternion, maxAngle = .20) {
+    if (maxAngle === Infinity && !this.reference) this.anchor()
     if (this.current && this.reference) {
       this.delta.copy(this.reference).invert().multiply(this.current)
       if (this.delta.w < 0) this.delta.set(-this.delta.x, -this.delta.y, -this.delta.z, -this.delta.w)
       const angle = 2 * Math.acos(Math.min(1, this.delta.w))
-      if (angle > .20) this.delta.slerp(new Quaternion(), 1 - .20 / angle)
+      if (angle > maxAngle) this.delta.slerp(new Quaternion(), 1 - maxAngle / angle)
       return out.copy(visual).multiply(this.delta).normalize()
     }
     return out.copy(visual)
@@ -104,6 +105,7 @@ export class MarkerTrackingProvider implements TrackingProvider {
   private photoTracker?: NaturalFeatureTracker
   private photoFallback?: Promise<number>
   private photoQuad?: Quad
+  private photoAnchored = false
   private photoSeen = -Infinity
   inliers: number | undefined
   private sample: number | undefined
@@ -143,7 +145,7 @@ export class MarkerTrackingProvider implements TrackingProvider {
           | { type: 'frame-error'; error: string }
         >) => {
           if (data.type === 'frame') {
-            this.sample = undefined
+            if (data.sequence === this.sequence) this.sample = undefined
             this.accept(data)
           } else if (data.type === 'template' && this.templateWait?.id === data.request) {
             if (data.features !== undefined) this.templateWait.accept(data.features)
@@ -196,6 +198,7 @@ export class MarkerTrackingProvider implements TrackingProvider {
     this.lastDetection = this.lastFrame = this.reacquiredAt = -Infinity
     this.lastVideoTime = -1
     this.lastCorners = this.photoQuad = undefined
+    this.photoAnchored = false
     this.photoSeen = -Infinity
     this.inliers = undefined
   }
@@ -277,7 +280,17 @@ export class MarkerTrackingProvider implements TrackingProvider {
   private get limitedThreshold() { return this.mode === 'photo' ? 260 : 145 }
 
   getPhotoQuad() {
-    return this.time-this.photoSeen <= this.lossThreshold ? this.photoQuad : undefined
+    return this.photoAnchored || this.time-this.photoSeen <= this.lossThreshold ? this.photoQuad : undefined
+  }
+
+  holdPhotoAnchor() {
+    if (this.photoAnchored || this.mode !== 'photo' || !this.visual || !this.photoQuad) return
+    // Preserve the accepted camera pose and discard any matches still in flight.
+    this.photoAnchored = true
+    this.sequence++
+    this.sample = undefined
+    this.imu.anchor()
+    this.phase = 'TRACKING'
   }
 
   useMarker() {
@@ -300,7 +313,11 @@ export class MarkerTrackingProvider implements TrackingProvider {
       this.calibration = intrinsics(width, height, this.fov)
       this.estimator = makePoseEstimator(actualMarkerSize, this.calibration)
       this.projectionKey = key
-      this.reset()
+      if (!this.photoAnchored) this.reset()
+    }
+    if (this.photoAnchored) {
+      this.phase = 'TRACKING'
+      return
     }
     const delta = Math.min(.1, Math.max(.001, (now - this.lastFrame) / 1000))
     this.lastFrame = now
@@ -395,16 +412,17 @@ export class MarkerTrackingProvider implements TrackingProvider {
 
   getTrackingState() { return this.phase }
   getConfidence() {
+    if (this.photoAnchored) return this.confidence
     const age = this.time - this.lastDetection
     const limited = this.limitedThreshold
     return this.phase === 'LOST' ? 0 : this.confidence * (age > limited ? Math.max(.1, 1 - (age - limited)/(this.lossThreshold-limited)) : 1)
   }
   getCameraPose() {
     if (!this.visual) return
-    if (this.phase !== 'LIMITED' || !this.imu.active) return this.visual
+    if (!this.imu.active || (!this.photoAnchored && this.phase !== 'LIMITED')) return this.visual
     this.predicted ??= { position: new Vector3(), orientation: new Quaternion(), error: 0 }
     this.predicted.position.copy(this.visual.position)
-    this.imu.predict(this.predicted.orientation, this.visual.orientation)
+    this.imu.predict(this.predicted.orientation, this.visual.orientation, this.photoAnchored ? Infinity : .20)
     return this.predicted
   }
   get execution() { return this.worker ? 'worker' : 'main' }

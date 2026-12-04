@@ -1,4 +1,4 @@
-import { BufferAttribute, BufferGeometry, Mesh, PlaneGeometry, Points, ShaderMaterial, Texture, Vector2, Vector3 } from 'three'
+import { BufferAttribute, BufferGeometry, Points, ShaderMaterial, Texture, Vector2, Vector3 } from 'three'
 import type { Point } from './geometry'
 import { photoHomography, type Quad } from './photo-geometry'
 import type { PhotoThrow } from './photo-throw'
@@ -19,36 +19,14 @@ export class PhotoParticles {
   private readonly uniforms = {
     uCol:{value:new Vector3()}, vCol:{value:new Vector3()}, base:{value:new Vector3()},
     gather:{value:0}, burst:{value:0}, seconds:{value:0}, density:{value:1},
-    tip:{value:new Vector2()}, target:{value:new Vector2()}, aspect:{value:1}, mask:{value:0},
+    tip:{value:new Vector2()}, target:{value:new Vector2()}, aspect:{value:1},
   }
-  readonly screenMask: Mesh<PlaneGeometry,ShaderMaterial>
   readonly points: Points<BufferGeometry,ShaderMaterial>
 
   constructor(photo: HTMLImageElement) {
     this.texture=new Texture(photo)
     this.texture.flipY=false
     this.texture.needsUpdate=true
-    this.screenMask=new Mesh(new PlaneGeometry(2,2),new ShaderMaterial({
-      uniforms:this.uniforms, transparent:true, depthTest:false, depthWrite:false,
-      vertexShader:`${project}
-        varying vec2 sourceUV;
-        void main() {
-          vec2 photoUv=vec2(uv.x,1.0-uv.y);
-          sourceUV=photoUv;
-          gl_Position=vec4(screen(photoUv)*vec2(2.0,-2.0)+vec2(-1.0,1.0),0.0,1.0);
-        }`,
-      fragmentShader:`${project}
-        varying vec2 sourceUV;
-        uniform float mask, gather;
-        void main() {
-          float holes=rand(floor(sourceUV*vec2(94.0,78.0)));
-          float fade=smoothstep(holes*0.84,holes*0.84+0.16,gather);
-          gl_FragColor=vec4(0.02,0.023,0.028,mask*fade);
-        }`,
-    }))
-    this.screenMask.frustumCulled=false
-    this.screenMask.renderOrder=-10
-
     const columns=184, rows=108
     const position=new Float32Array(columns*rows*3)
     const samples=new Float32Array(columns*rows*2)
@@ -96,18 +74,20 @@ export class PhotoParticles {
     }))
     this.points.frustumCulled=false
     this.points.renderOrder=20
-    this.points.visible=this.screenMask.visible=false
+    this.points.visible=false
   }
 
-  update(quad: Quad | undefined, shot: PhotoThrow, now: number, aspect: number, dpr: number, target: Point) {
-    const transform=quad && photoHomography(quad)
-    if (transform) {
-      this.uniforms.uCol.value.set(...transform.u)
-      this.uniforms.vCol.value.set(...transform.v)
-      this.uniforms.base.value.set(...transform.origin)
-    }
+  setSource(quad: Quad) {
+    const transform=photoHomography(quad)
+    if (!transform) return false
+    this.uniforms.uCol.value.set(...transform.u)
+    this.uniforms.vCol.value.set(...transform.v)
+    this.uniforms.base.value.set(...transform.origin)
+    return true
+  }
+
+  update(shot: PhotoThrow, now: number, aspect: number, dpr: number, target: Point) {
     const visible=shot.phase !== 'ready'
-    this.screenMask.visible=visible && !!transform
     this.points.visible=visible && shot.phase !== 'placed'
     this.uniforms.aspect.value=aspect
     this.uniforms.density.value=dpr
@@ -115,14 +95,10 @@ export class PhotoParticles {
     this.uniforms.target.value.set(target.x,target.y)
     this.uniforms.gather.value=shot.phase === 'gathering' ? shot.progress(now) : Number(visible)
     this.uniforms.burst.value=shot.phase === 'launching' ? shot.progress(now) : Number(shot.phase === 'placed')
-    this.uniforms.mask.value=.96
     this.uniforms.seconds.value=now/1000
   }
 
   dispose() {
-    this.screenMask.removeFromParent()
-    this.screenMask.geometry.dispose()
-    this.screenMask.material.dispose()
     this.points.removeFromParent()
     this.points.geometry.dispose()
     this.points.material.dispose()

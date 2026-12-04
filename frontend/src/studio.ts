@@ -312,7 +312,10 @@ export class Studio {
       const pose = this.tracking.getCameraPose()
       const valid = !!pose && state !== 'LOST'
       if (pose) this.view.tracked(pose, this.tracking.calibration)
-      if (this.photoMode) this.transfer?.update(now,dt,this.tracking.getPhotoQuad(),this.tracking.calibration,valid,this.hands.hand)
+      if (this.photoMode) {
+        this.transfer?.update(now,valid ? this.tracking.getPhotoQuad() : undefined,this.tracking.calibration,this.hands.hand)
+        if (this.transfer?.photoLocked) this.tracking.holdPhotoAnchor()
+      }
       else this.interaction.update(now,dt,valid,state === 'TRACKING' ? this.hands.hand : undefined,this.tracking.calibration)
       if (this.video.videoWidth > 0) {
         this.capturedCamera = true
@@ -415,11 +418,11 @@ export class Studio {
       return this.tracking.naturalError || '在另一部手机的相册打开原图，再对准整张照片'
     }
     switch (transfer.shot.phase) {
-      case 'ready': return '在照片旁捏合拇指和食指，也可轻点照片附近'
+      case 'ready': return '已锁定，展示手机可以移开。捏合拇指和食指，或轻点画面'
       case 'gathering': return '照片粒子正在聚到指尖'
-      case 'held': return '把手往照片外侧挥，也可点一下落点'
+      case 'held': return '挥手把粒子抛出去，也可点一下落点'
       case 'launching': return '粒子飞向远处并展开'
-      case 'placed': return '移动拍摄手机查看 3D 模型，保持展示手机入镜'
+      case 'placed': return '3D 模型已展开'
     }
   }
 
@@ -534,7 +537,11 @@ export class Studio {
         .catch(error => { if (error.name !== 'AbortError') toast(String(error)) })
     })
     for (const [id,min,max,apply] of [
-      ['marker-size',2,100,(value: number) => { this.tracking.markerSize = value/100; this.transfer?.reset(); this.interaction.reset() }],
+      ['marker-size',2,100,(value: number) => {
+        this.tracking.markerSize = value/100
+        if (this.photoMode) { this.tracking.reset(); this.transfer?.reset() }
+        this.interaction.reset()
+      }],
       ['camera-fov',40,95,(value: number) => { this.tracking.fov = value }],
       ['position-tau',25,380,(value: number) => { this.tracking.positionTau = value/1000 }],
       ['rotation-tau',25,380,(value: number) => { this.tracking.rotationTau = value/1000 }],
@@ -560,7 +567,7 @@ export class Studio {
     el('imu').addEventListener('click', () => {
       if (this.state !== 'ar') { el('debug-message').textContent = '请先开启 AR。'; return }
       void this.tracking.imu.enable().then(() => {
-        el('debug-message').textContent = '已启用短时方向预测，位置仍由定位卡解算。'
+        el('debug-message').textContent = this.photoMode ? '已启用方向跟随，平移沿用初始定位。' : '已启用短时方向预测，位置仍由定位卡解算。'
       },error => { el('debug-message').textContent = (error as Error).message })
     })
     const referenceInput = el<HTMLInputElement>('natural-file')

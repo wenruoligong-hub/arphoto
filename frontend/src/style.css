@@ -111,6 +111,7 @@ dd { margin: 0; color: #d7c7fc; text-align: right; font-size: 14px; }
 .camera { object-fit: cover; z-index: 0; }
 #gl { z-index: 1; touch-action: none; }
 .preview-matte { pointer-events: none; position: absolute; inset: 0; z-index: 2; background: linear-gradient(#0f0e19ad 0%, transparent 20%, transparent 78%, #101018d4); }
+.studio[data-photo-mode=true] .preview-matte { display: none; }
 .studio-head { display: flex; position: absolute; z-index: 3; gap: 16px; padding: max(14px,env(safe-area-inset-top)) max(15px,env(safe-area-inset-right)) 4px max(15px,env(safe-area-inset-left)); top: 0; left: 0; right: 0; align-items: start; }
 .studio-title { flex: 1; text-align: center; text-shadow: 0 2px 9px #000; overflow: hidden; }
 .studio-title h2 { font-size: 20px; white-space: nowrap; text-overflow: ellipsis; overflow: hidden; }

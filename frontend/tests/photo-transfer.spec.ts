@@ -38,8 +38,10 @@ test(`camera-only photo AR renders and records separately from an ordinary photo
       const w=322,h=w*img.naturalHeight/img.naturalWidth,x=240,y=74
       const draw=()=>{
         ctx.fillStyle='#5f687d'; ctx.fillRect(0,0,960,540)
-        ctx.fillStyle='#1c2229'; ctx.fillRect(x-21,y-19,w+42,h+218)
-        ctx.drawImage(img,x,y,w,h)
+        if (!(window as any).sourcePhotoHidden) {
+          ctx.fillStyle='#1c2229'; ctx.fillRect(x-21,y-19,w+42,h+218)
+          ctx.drawImage(img,x,y,w,h)
+        }
         ctx.fillStyle='#384354'; ctx.fillRect(815,90,80,380)
       }
       draw()
@@ -61,6 +63,7 @@ test(`camera-only photo AR renders and records separately from an ordinary photo
   await expect(page.getByRole('button',{name:'开启 AR',exact:true})).toHaveCount(1)
   await page.getByRole('button',{name:'开启 AR',exact:true}).click()
   await expect(page.getByRole('button',{name:'放置并展开',exact:true})).toHaveCount(0)
+  await expect(page.locator('#preview-matte')).toBeHidden()
 
   const diagnostics=()=>page.evaluate(()=>(window as any).spatialDiagnostics())
   await expect.poll(async ()=>(await diagnostics()).photoTransfer?.photoLocked,{timeout:30_000}).toBe(true)
@@ -78,11 +81,29 @@ test(`camera-only photo AR renders and records separately from an ordinary photo
   const original=await rawPhoto()
   await page.getByRole('button',{name:'开始录制'}).click()
   const region=(await page.locator('#gl').boundingBox())!
-  await page.mouse.click(region.width*.52,region.height*.35)
+  const scale=Math.max(region.width/960,region.height/540)
+  const checkPhoto=()=>page.screenshot({clip:{
+    x:Math.round(region.x+(region.width-960*scale)/2+390*scale),
+    y:Math.round(region.y+(region.height-540*scale)/2+135*scale),width:5,height:5,
+  }})
+  const displayedOriginal=await checkPhoto()
+  const removeSource=async ()=>{
+    await page.evaluate(()=>{ (window as any).sourcePhotoHidden=true })
+    await expect.poll(rawPhoto).not.toEqual(original)
+    // Exceed the old photo tracking timeout before triggering the next interaction.
+    await page.waitForTimeout(1100)
+    expect((await diagnostics()).photoTransfer.photoLocked).toBe(true)
+  }
+  if (!useWorker) await removeSource()
+  await page.mouse.click(region.width*(useWorker ? .52 : .85),region.height*.35)
   await expect.poll(async ()=>(await diagnostics()).photoTransfer?.phase).toBe('held')
   expect((await diagnostics()).photoTransfer.particles).toBe(19872)
-  expect(await rawPhoto()).toEqual(original)
-  if (useWorker) await page.screenshot({path: new URL('logs/photo-transfer-held.png',root).pathname})
+  if (useWorker) {
+    expect(await rawPhoto()).toEqual(original)
+    expect(await checkPhoto()).toEqual(displayedOriginal)
+    await page.screenshot({path: new URL('logs/photo-transfer-held.png',root).pathname})
+    await removeSource()
+  }
   await page.mouse.click(region.width*.73,region.height*.52)
   await expect.poll(async ()=>(await diagnostics()).photoTransfer?.phase).toBe('placed')
   await expect.poll(async ()=>(await diagnostics()).rendering.activeSplats).toBeGreaterThan(1000)
@@ -102,5 +123,8 @@ test(`camera-only photo AR renders and records separately from an ordinary photo
   await page.getByRole('button',{name:'关闭',exact:true}).click()
   await page.getByRole('button',{name:'重置锚点'}).click()
   await expect.poll(async ()=>(await diagnostics()).photoTransfer?.phase).toBe('ready')
+  await expect(page.locator('#tracking-status')).toHaveText('寻找展示照片')
+  await page.evaluate(()=>{ (window as any).sourcePhotoHidden=false })
+  await expect(page.locator('#tracking-status')).toHaveText('照片已识别')
 })
 }
