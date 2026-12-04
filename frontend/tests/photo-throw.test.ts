@@ -43,6 +43,19 @@ describe('two-phone photographs',()=>{
     shot.update(1000,quad,undefined,1)
     expect(shot.phase).toBe('ready')
   })
+
+  it('accepts a pinch made during detection and carries through brief photo occlusion',()=>{
+    const shot=new PhotoThrow()
+    shot.update(100,undefined,hand(100,.61,.44,'PINCH'),1)
+    shot.update(180,quad,hand(180,.61,.44,'PINCH_HOLD'),1)
+    expect(shot.phase).toBe('gathering')
+    shot.update(180+GATHER_MS,undefined,hand(740,.61,.44,'PINCH_HOLD'),1)
+    expect(shot.phase).toBe('held')
+    shot.update(790,undefined,hand(790,.63,.44,'RELEASE'),1)
+    expect(shot.phase).toBe('held')
+    shot.update(870,undefined,hand(870,.79,.43,'OPEN_PALM'),1)
+    expect(shot.phase).toBe('launching')
+  })
 })
 
 it('derives the pinch from landmarks and holds it through a throw without opening the fingers',async ()=>{

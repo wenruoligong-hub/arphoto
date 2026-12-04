@@ -66,17 +66,14 @@ export class PhotoThrow {
   update(now: number, quad: Quad | undefined, hand: ThrowHand | undefined, aspect: number) {
     if (this.phase === 'launching' && this.progress(now) === 1) this.phase='placed'
     if (this.phase === 'launching' || this.phase === 'placed') return
-    if (!quad) {
-      if (this.phase !== 'ready' && now-this.lastHand>740) this.reset()
-      return
-    }
     if (this.phase === 'ready') {
-      if (hand?.gesture === 'PINCH') this.grab(hand.point,quad,now,aspect,hand.identity)
-      if (hand) this.lastTime=hand.time
+      if (quad && hand && (hand.gesture === 'PINCH' || hand.gesture === 'PINCH_HOLD'))
+        this.grab(hand.point,quad,now,aspect,hand.identity)
       return
     }
+    if (this.touch && !quad && now-this.lastHand>1100) { this.reset(); return }
     if (hand && !this.touch && hand.identity === this.identity && hand.time > this.lastTime) {
-      const center=this.center(quad)
+      const center=quad ? this.center(quad) : this.origin
       const offset={ x:hand.point.x-center.x,y:hand.point.y-center.y }
       const dx=(offset.x-this.startOffset.x)*aspect, dy=offset.y-this.startOffset.y
       const radius=Math.hypot(offset.x*aspect,offset.y)
@@ -88,10 +85,8 @@ export class PhotoThrow {
       this.lastHand=now
       this.lastTime=hand.time
       this.previous=offset
-      const release=hand.gesture === 'RELEASE'
-      const carrying=hand.gesture === 'PINCH_HOLD' || hand.gesture === 'SWIPE' || release
-      if (carrying && Math.hypot(dx,dy)>.055 && outward>.045 &&
-          (speed>.27 || (release && outward>.075))) this.pendingThrow=true
+      if (Math.hypot(dx,dy)>.055 && outward>.045 &&
+          (speed>.27 || (hand.gesture === 'RELEASE' && outward>.075))) this.pendingThrow=true
     }
     if (!this.touch && now-this.lastHand > 680) { this.reset(); return }
     if (this.phase === 'gathering' && this.progress(now) === 1) this.phase='held'

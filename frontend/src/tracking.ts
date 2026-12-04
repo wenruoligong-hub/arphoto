@@ -146,7 +146,7 @@ export class MarkerTrackingProvider implements TrackingProvider {
             this.sample = undefined
             this.accept(data)
           } else if (data.type === 'template' && this.templateWait?.id === data.request) {
-            if (data.features) this.templateWait.accept(data.features)
+            if (data.features !== undefined) this.templateWait.accept(data.features)
             else this.templateWait.reject(new Error(data.error || '参考图初始化失败。'))
             this.templateWait = undefined
           } else if (data.type === 'frame-error') {
@@ -169,9 +169,12 @@ export class MarkerTrackingProvider implements TrackingProvider {
     this.templateWait?.reject(new Error('设备无法启动自然图像 Worker。'))
     this.templateWait = undefined
     if (this.mode !== 'photo') this.useMarker()
-    else if (this.photoSource) void this.startPhotoFallback(this.photoSource).catch(error => {
-      if (this.enabled && this.mode === 'photo') this.naturalError = (error as Error).message
-    })
+    else if (this.photoSource) {
+      const source = this.photoSource
+      void this.startPhotoFallback(source).catch(error => {
+        if (this.photoSource === source) this.naturalError = (error as Error).message
+      })
+    }
   }
 
   stop() {
@@ -227,7 +230,7 @@ export class MarkerTrackingProvider implements TrackingProvider {
     try {
       // Retain the original pixels for main-thread tracking if the worker stops.
       const copy = new ImageData(new Uint8ClampedArray(source.data),source.width,source.height)
-      return await this.prepareTemplate(copy,this.worker)
+      return await this.prepareTemplate(copy,this.worker,true)
     } catch (error) {
       if (this.photoSource === source && !this.worker && this.enabled) return this.startPhotoFallback(source)
       throw error
@@ -238,7 +241,7 @@ export class MarkerTrackingProvider implements TrackingProvider {
     return this.photoFallback ??= import('./natural').then(({ NaturalFeatureTracker }) => {
       if (this.photoSource !== source) throw new Error('本次 AR 会话已结束。')
       const tracker = new NaturalFeatureTracker()
-      const count = tracker.set(source)
+      const count = tracker.set(source,true)
       this.photoTracker = tracker
       this.naturalError = undefined
       return count
@@ -256,7 +259,7 @@ export class MarkerTrackingProvider implements TrackingProvider {
     return context.getImageData(0,0,canvas.width,canvas.height)
   }
 
-  private prepareTemplate(image: ImageData, worker: Worker) {
+  private prepareTemplate(image: ImageData, worker: Worker, photoMode = false) {
     const request = ++this.templateId
     return new Promise<number>((resolve,reject) => {
       const timer = window.setTimeout(() => {
@@ -266,7 +269,7 @@ export class MarkerTrackingProvider implements TrackingProvider {
       this.templateWait?.reject(new Error('正在改用另一张参考图。'))
       this.templateWait = { id:request, accept:count => { clearTimeout(timer); resolve(count) },
         reject:error => { clearTimeout(timer); reject(error) } }
-      worker.postMessage({type:'template',image,request},[image.data.buffer])
+      worker.postMessage({type:'template',image,request,photoMode},[image.data.buffer])
     })
   }
 

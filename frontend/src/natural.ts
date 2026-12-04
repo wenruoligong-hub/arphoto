@@ -1,5 +1,6 @@
 import jsfeat from 'jsfeat'
 import type { Quad } from './photo-geometry'
+import { PhotoTemplate } from './photo-template'
 
 type Point = { x: number; y: number }
 type Keypoint = Point & { score: number; angle: number }
@@ -41,6 +42,7 @@ const gray = (image: ImageData) => {
 export class NaturalFeatureTracker {
   private pool: Keypoint[] = []
   private reference?: { width: number; height: number; features: Features }
+  private template?: PhotoTemplate
   private readonly homography = new jsfeat.motion_model.homography2d()
   private readonly matrix = new jsfeat.matrix_t(3,3,jsfeat.F32C1_t)
 
@@ -78,14 +80,19 @@ export class NaturalFeatureTracker {
     return { points, words:allWords.subarray(0,points.length*8) }
   }
 
-  set(image: ImageData) {
+  set(image: ImageData, photoMode = false) {
     const features = this.extract(gray(image),[1,.78,.61,.47,.36,.28],200)
-    if (features.points.length < 48) throw new Error('参考图纹理不足，请换一张纹理丰富的平面照片。')
-    this.reference = { width:image.width,height:image.height,features }
+    this.template = photoMode ? new PhotoTemplate(image) : undefined
+    if (features.points.length < 48 && !this.template?.supported) throw new Error('参考图纹理不足，请换一张纹理丰富的平面照片。')
+    this.reference = features.points.length >= 48 ? { width:image.width,height:image.height,features } : undefined
     return features.points.length
   }
 
   detect(image: ImageData) {
+    return this.matchFeatures(image) ?? this.template?.detect(image)
+  }
+
+  private matchFeatures(image: ImageData) {
     if (!this.reference) return
     const { width, height, features: ref } = this.reference
     const frame = this.extract(gray(image),[1,.78],250)

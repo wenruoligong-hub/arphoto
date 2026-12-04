@@ -6,14 +6,14 @@ const detector = new AR.Detector({ dictionaryName: 'ARUCO_MIP_36h12', maxHamming
 let natural: NaturalFeatureTracker | undefined
 type Frames = { type: 'frame'; image: ImageData; timestamp: number; sequence: number;
   mode: 'aruco'|'natural'|'photo' }
-type Template = { type: 'template'; image: ImageData; request: number }
+type Template = { type: 'template'; image: ImageData; request: number; photoMode: boolean }
 
 self.onmessage = async ({ data }: MessageEvent<Frames | Template>) => {
   if (data.type === 'template') {
     try {
       const { NaturalFeatureTracker } = await import('./natural')
       const next = new NaturalFeatureTracker()
-      const features = next.set(data.image)
+      const features = next.set(data.image,data.photoMode)
       natural = next
       self.postMessage({ type:'template', request:data.request, features })
     } catch (error) {

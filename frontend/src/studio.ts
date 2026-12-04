@@ -36,6 +36,7 @@ export class Studio {
   private state: Mode = 'closed'
   private scene?: Scene
   private photoMode=false
+  private cardDiagnostic = false
   private transfer?: PhotoTransfer
   private photoError=''
   private photoReady = false
@@ -94,9 +95,10 @@ export class Studio {
     this.applyQuality()
   }
 
-  async open(scene: Scene, test = false) {
+  async open(scene: Scene, test = false, cardDiagnostic = false) {
     this.leaveAr()
     this.visualTest = test || this.visualTest
+    this.cardDiagnostic = cardDiagnostic
     this.state = 'preview'
     this.scene = scene
     this.root.hidden = false
@@ -125,7 +127,7 @@ export class Studio {
     this.glError = false
     this.view.unload()
     this.message('正在读取并解码高斯模型…')
-    el<HTMLButtonElement>('open-ar').disabled = el<HTMLButtonElement>('photo-ar').disabled = true
+    el<HTMLButtonElement>('open-ar').disabled = true
     el<HTMLButtonElement>('use-original').disabled = true
     try {
       const progress = (ratio?: number) => {
@@ -150,7 +152,7 @@ export class Studio {
       throw error
     } finally {
       if (id === this.loadId) {
-        el<HTMLButtonElement>('open-ar').disabled = el<HTMLButtonElement>('photo-ar').disabled = !this.view.mesh
+        el<HTMLButtonElement>('open-ar').disabled = !this.view.mesh
         const toggle = el<HTMLButtonElement>('use-original')
         toggle.disabled = false
         toggle.textContent = this.view.asset?.kind !== 'original' ? '加载原始 PLY' : `使用${sceneAsset(scene, 'detail').label}`
@@ -158,8 +160,9 @@ export class Studio {
     }
   }
 
-  async openAR(photoMode = false) {
+  private async openAR() {
     if (!this.view.mesh || this.state !== 'preview') return
+    const photoMode = !this.cardDiagnostic
     const generation = ++this.modeChange
     this.state = 'ar'
     this.photoMode=photoMode
@@ -257,7 +260,9 @@ export class Studio {
     el('ar-controls').hidden = el('tracking-status').hidden = !ar
     this.root.dataset.photoMode=String(ar && this.photoMode)
     el('ar-tool').hidden=el('ar-expand').hidden=this.photoMode
-    el('natural-select').hidden=this.photoMode
+    el('natural-select').hidden=el('calibrate').hidden=!this.cardDiagnostic
+    el('calibration-distance').closest('label')!.hidden=!this.cardDiagnostic
+    el('marker-size').closest('label')!.hidden=!ar
     this.applyQuality()
   }
 
@@ -307,9 +312,8 @@ export class Studio {
       const pose = this.tracking.getCameraPose()
       const valid = !!pose && state !== 'LOST'
       if (pose) this.view.tracked(pose, this.tracking.calibration)
-      const hand=state === 'TRACKING' ? this.hands.hand : undefined
-      if (this.photoMode) this.transfer?.update(now,dt,this.tracking.getPhotoQuad(),this.tracking.calibration,valid,hand)
-      else this.interaction.update(now,dt,valid,hand,this.tracking.calibration)
+      if (this.photoMode) this.transfer?.update(now,dt,this.tracking.getPhotoQuad(),this.tracking.calibration,valid,this.hands.hand)
+      else this.interaction.update(now,dt,valid,state === 'TRACKING' ? this.hands.hand : undefined,this.tracking.calibration)
       if (this.video.videoWidth > 0) {
         this.capturedCamera = true
         if (this.cameraResolution?.width !== this.video.videoWidth || this.cameraResolution?.height !== this.video.videoHeight) {
@@ -407,14 +411,14 @@ export class Studio {
     if (!this.video.videoWidth) return '等待摄像头画面'
     if (!this.photoReady) return '正在准备参考照片'
     const transfer=this.transfer
-    if (!transfer?.photoLocked) {
+    if (!transfer || (transfer.shot.phase === 'ready' && !transfer.photoLocked)) {
       return this.tracking.naturalError || '在另一部手机的相册打开原图，再对准整张照片'
     }
     switch (transfer.shot.phase) {
       case 'ready': return '在照片旁捏合拇指和食指，也可轻点照片附近'
       case 'gathering': return '照片粒子正在聚到指尖'
       case 'held': return '把手往照片外侧挥，也可点一下落点'
-      case 'launching': return '粒子正在展开'
+      case 'launching': return '粒子飞向远处并展开'
       case 'placed': return '移动拍摄手机查看 3D 模型，保持展示手机入镜'
     }
   }
@@ -486,7 +490,6 @@ export class Studio {
   private bind() {
     el('close-studio').addEventListener('click', () => this.exit())
     el('open-ar').addEventListener('click', () => { void this.openAR() })
-    el('photo-ar').addEventListener('click', () => { void this.openAR(true) })
     el('preview-reset').addEventListener('click', () => this.resetPreview())
     el('camera-back').addEventListener('click', () => this.exit())
     el('camera-retry').addEventListener('click', () => {

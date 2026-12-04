@@ -1,4 +1,5 @@
 import { BufferAttribute, BufferGeometry, Mesh, PlaneGeometry, Points, ShaderMaterial, Texture, Vector2, Vector3 } from 'three'
+import type { Point } from './geometry'
 import { photoHomography, type Quad } from './photo-geometry'
 import type { PhotoThrow } from './photo-throw'
 
@@ -98,7 +99,7 @@ export class PhotoParticles {
     this.points.visible=this.screenMask.visible=false
   }
 
-  update(quad: Quad | undefined, shot: PhotoThrow, now: number, aspect: number, dpr: number) {
+  update(quad: Quad | undefined, shot: PhotoThrow, now: number, aspect: number, dpr: number, target: Point) {
     const transform=quad && photoHomography(quad)
     if (transform) {
       this.uniforms.uCol.value.set(...transform.u)
@@ -107,11 +108,11 @@ export class PhotoParticles {
     }
     const visible=shot.phase !== 'ready'
     this.screenMask.visible=visible && !!transform
-    this.points.visible=(visible && !!transform && shot.phase !== 'placed') || shot.phase === 'launching'
+    this.points.visible=visible && shot.phase !== 'placed'
     this.uniforms.aspect.value=aspect
     this.uniforms.density.value=dpr
     this.uniforms.tip.value.set(shot.tip.x,shot.tip.y)
-    this.uniforms.target.value.set(shot.destination.x,shot.destination.y)
+    this.uniforms.target.value.set(target.x,target.y)
     this.uniforms.gather.value=shot.phase === 'gathering' ? shot.progress(now) : Number(visible)
     this.uniforms.burst.value=shot.phase === 'launching' ? shot.progress(now) : Number(shot.phase === 'placed')
     this.uniforms.mask.value=.96

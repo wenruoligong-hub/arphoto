@@ -5,6 +5,7 @@ import type { Studio } from './studio'
 import { capacity, el, jsonDownload, megabytes, number, paintIcons, recordingCapability, seconds, toast } from './ui'
 
 const page = location.pathname === '/marker' ? 'marker' : location.pathname === '/diagnostics' ? 'diagnostics' : location.pathname === '/display' ? 'display' : 'home'
+const cardDiagnostic = page === 'diagnostics' && new URLSearchParams(location.search).get('anchor') === 'card'
 el(page === 'home' ? 'home' : `${page}-page`).hidden = false
 document.body.dataset.page=page
 document.querySelector(`.nav nav a[href="${location.pathname}"]`)?.setAttribute('aria-current','page')
@@ -254,7 +255,7 @@ async function open(scene: Scene, diagnostic = false) {
         if (page === 'diagnostics') renderDiagnostics()
       }, exportReport)
     }
-    await studio.open(scene, diagnostic)
+    await studio.open(scene, diagnostic, diagnostic && cardDiagnostic)
     if (version !== openVersion) return
     lastScene = scene.id
     void savedScene(scene.id)
@@ -308,7 +309,7 @@ function renderDiagnostics() {
     ['WASM', current.hand?.status === 'ready' ? '已执行 MediaPipe WASM' : current.device.wasm ? 'API 可用，等待模型初始化' : '不可用'],
     ['MediaPipe 手势', current.hand?.status === 'ready' ? '模型已初始化' : current.hand?.status === 'failed' ? '初始化失败' : '等待联调'],
     ['手部关键点', current.hand?.maxLandmarks ? `已检测 ${current.hand.maxLandmarks} 点` : '等待手部入镜'],
-    ['定位卡跟踪', current.tracking?.frames ? `已接受 ${current.tracking.frames} 帧` : '等待定位卡入镜'],
+    [cardDiagnostic ? '定位卡跟踪' : '照片跟踪', current.tracking?.frames ? `已接受 ${current.tracking.frames} 帧` : '等待参考画面入镜'],
     ['高斯渲染', current.rendering?.sampledNonTransparent ? '已检测渲染像素' : current.rendering?.firstFrame ? '已提交绘制' : '等待载入场景'],
     ['粒子 Shader', current.rendering?.shaderError ? '检测到编译异常' : current.rendering?.firstFrame ? '已绘制高斯修改器' : '等待绘制'],
     ['10 分钟稳定性', current.endurance?.interrupted || (current.endurance?.elapsed ? `${current.endurance.elapsed} 秒` : '待测试')],

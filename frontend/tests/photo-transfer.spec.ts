@@ -9,7 +9,7 @@ test('the optional display page shows the original without camera or AR controls
   await expect(page.locator('#display-photo')).toBeVisible()
   await expect(page.locator('#display-content img')).toHaveCount(1)
   await expect(page.locator('#camera')).toBeHidden()
-  await expect(page.getByRole('button',{name:'照片 AR'})).toHaveCount(0)
+  await expect(page.getByRole('button',{name:'开启 AR',exact:true})).toHaveCount(0)
 })
 
 for (const useWorker of [true,false]) {
@@ -58,12 +58,14 @@ test(`camera-only photo AR renders and records separately from an ordinary photo
   },scene.assets['photo.jpg'])
   await page.getByRole('button',{name:'三维预览',exact:true}).click()
   await expect(page.locator('#open-ar')).toBeEnabled({timeout:50_000})
-  await page.getByRole('button',{name:'照片 AR',exact:true}).click()
+  await expect(page.getByRole('button',{name:'开启 AR',exact:true})).toHaveCount(1)
+  await page.getByRole('button',{name:'开启 AR',exact:true}).click()
+  await expect(page.getByRole('button',{name:'放置并展开',exact:true})).toHaveCount(0)
 
   const diagnostics=()=>page.evaluate(()=>(window as any).spatialDiagnostics())
   await expect.poll(async ()=>(await diagnostics()).photoTransfer?.photoLocked,{timeout:30_000}).toBe(true)
   const tracking=(await diagnostics()).tracking
-  expect(tracking.naturalInliers).toBeGreaterThanOrEqual(13)
+  expect(tracking.mode).toBe('Photo transfer')
   expect(tracking.execution).toBe(useWorker ? 'worker' : 'main')
 
   const rawPhoto=()=>page.locator('#camera').evaluate(video=>{
@@ -86,6 +88,7 @@ test(`camera-only photo AR renders and records separately from an ordinary photo
   await expect.poll(async ()=>(await diagnostics()).rendering.activeSplats).toBeGreaterThan(1000)
   const data=await diagnostics()
   expect(data.rendering.shaderError).toBe(false)
+  expect(data.photoTransfer.depth.destination).toBeGreaterThan(data.photoTransfer.depth.photo*2.6)
   expect(errors).toEqual([])
   if (useWorker) await page.screenshot({path: new URL('logs/photo-transfer-placed.png',root).pathname})
   await page.getByRole('button',{name:'停止录制'}).click()

@@ -20,12 +20,14 @@ export class PhotoTransfer {
   private readonly facing=new Matrix4()
   private readonly up=new Vector3()
   private readonly ndc=new Vector2()
+  private readonly targetNdc=new Vector3()
   private readonly particles: PhotoParticles
   private quad?: Quad
   private thrown=false
   private gestureReady=false
   private diameter=.32
   private visibility=0
+  private depth?: { photo: number; destination: number }
 
   constructor(private readonly view: SplatSceneManager, photo: HTMLImageElement) {
     this.particles=new PhotoParticles(photo)
@@ -37,6 +39,8 @@ export class PhotoTransfer {
   reset() {
     this.shot.reset()
     this.thrown=false
+    this.depth=undefined
+    this.visibility=0
     this.view.object.visible=false
   }
 
@@ -67,42 +71,47 @@ export class PhotoTransfer {
     if (shot.phase === 'launching' && !this.thrown) {
       const camera=view.camera
       camera.getWorldDirection(this.cameraDirection)
-      const distance=Math.max(.2,camera.position.length())
-      // Hold the screen interaction plane at the photo depth, slightly toward the filming phone.
-      this.photoCenter.copy(this.cameraDirection).multiplyScalar(-Math.min(.045,distance*.12))
-      const plane=this.projector.through(this.photoCenter,camera)
-      const from=this.projector.fromScreen(shot.tip,camera).intersectPlane(plane,this.start)
-      const to=this.projector.fromScreen(shot.destination,camera).intersectPlane(plane,this.end)
+      const photoDepth=Math.max(.12,-this.cameraSpace.set(0,0,0).applyMatrix4(camera.matrixWorldInverse).z)
+      const destinationDepth=Math.max(photoDepth*2.65,photoDepth+.60)
+      this.photoCenter.copy(camera.position).addScaledVector(this.cameraDirection,photoDepth)
+      const sourcePlane=this.projector.through(this.photoCenter,camera,.88)
+      const from=this.projector.fromScreen(shot.tip,camera).intersectPlane(sourcePlane,this.start)
+      const farPlane=this.projector.through(this.photoCenter,camera,destinationDepth/photoDepth)
+      const to=this.projector.fromScreen(shot.destination,camera).intersectPlane(farPlane,this.end)
       if (!from || !to) { this.reset(); return }
+      this.depth={ photo:photoDepth,destination:destinationDepth }
       this.up.set(0,1,0).applyQuaternion(camera.quaternion)
       this.facing.lookAt(camera.position,this.end,this.up)
       view.object.quaternion.setFromRotationMatrix(this.facing)
-      const depth=-this.cameraSpace.copy(this.end).applyMatrix4(camera.matrixWorldInverse).z
       const x=shot.destination.x, y=shot.destination.y
       const xRoom=Math.min(.54,2*Math.min(x,1-x)-.10)
       const yRoom=Math.min(.60,2*Math.min(y,1-y)-.08)
       const projection=camera.projectionMatrix.elements
-      this.diameter=Math.min(.75,Math.max(.025,2*depth*Math.min(xRoom/projection[0],yRoom/projection[5])))
+      this.diameter=Math.min(.95,Math.max(.025,1.6*destinationDepth*Math.min(xRoom/projection[0],yRoom/projection[5])))
       this.thrown=true
     }
 
-    this.particles.update(this.quad,shot,now,aspect,view.dpr)
     const active=this.thrown && (shot.phase === 'launching' || shot.phase === 'placed')
-    this.visibility+=(Number(active && tracked)-this.visibility)*(1-Math.exp(-dt*12))
+    const projected=active ? this.targetNdc.copy(this.end).project(view.camera) : undefined
+    const target=projected && projected.z<1 ? {x:(projected.x+1)/2,y:(1-projected.y)/2} : shot.destination
+    this.particles.update(this.quad,shot,now,aspect,view.dpr,target)
+    const flight=shot.phase === 'launching'
+    this.visibility+=(Number(active && (tracked || flight))-this.visibility)*(1-Math.exp(-dt*12))
     view.object.visible=active && this.visibility>.015
     view.shadow.visible=false
     if (!active) return
-    const t=shot.phase === 'launching' ? shot.progress(now) : 1
-    view.object.position.lerpVectors(this.start,this.end,ease(Math.min(1,t*1.8)))
-    view.object.scale.setScalar(this.diameter*(.17+.83*ease(t))/view.extent)
-    const reveal=ease(Math.min(1,t*1.25))
+    const t=flight ? shot.progress(now) : 1
+    view.object.position.lerpVectors(this.start,this.end,ease(Math.min(1,t/.74)))
+    const reveal=ease(Math.max(0,(t-.42)/.58))
+    view.object.scale.setScalar(this.diameter*(.17+.83*reveal)/view.extent)
     if (view.effects.update(view.focus,view.localHand,1,0,reveal,
-      this.visibility*ease(Math.min(1,t*2.2)),now,view.extent,.018)) view.mesh?.updateVersion()
+      this.visibility*reveal,now,view.extent,.018)) view.mesh?.updateVersion()
   }
 
   snapshot() {
     return { phase:this.shot.phase, photoLocked:this.photoLocked,
-      tip:this.shot.tip, destination:this.shot.destination, particles:this.particles.points.visible ? this.particles.points.geometry.getAttribute('position').count : 0 }
+      tip:this.shot.tip, destination:this.shot.destination, depth:this.depth,
+      particles:this.particles.points.visible ? this.particles.points.geometry.getAttribute('position').count : 0 }
   }
 
   dispose() {
