@@ -31,17 +31,21 @@ export class OrientationAssist {
   private readonly screen = new Quaternion()
   private readonly z = new Vector3(0, 0, 1)
   private readonly delta = new Quaternion()
+  private generation = 0
   active = false
   private motion?: { alpha: number | null; beta: number | null; gamma: number | null }
   get angularRate() { return this.motion }
+  get hasOrientation() { return this.current !== undefined }
 
-  async enable() {
-    const types = [window.DeviceOrientationEvent, window.DeviceMotionEvent]
+  async enable(includeMotion = true) {
+    const generation = this.generation
+    const types = [window.DeviceOrientationEvent, includeMotion ? window.DeviceMotionEvent : undefined]
     if (!types[0]) throw new Error('此浏览器无设备方向传感器。')
     const permissions = await Promise.all(types.map(type => {
       const request = (type as unknown as { requestPermission?: () => Promise<string> })?.requestPermission
-      return request ? request.call(type) : Promise.resolve('granted')
+      return request ? request.call(type) : Promise.resolve(type ? 'granted' : 'unavailable')
     }))
+    if (generation !== this.generation) return
     if (permissions[0] !== 'granted') throw new Error('未授予设备方向权限。')
     window.addEventListener('deviceorientation', this.onSensor)
     if (permissions[1] === 'granted') window.addEventListener('devicemotion', this.onMotion)
@@ -77,6 +81,7 @@ export class OrientationAssist {
     return out.copy(visual)
   }
   stop() {
+    this.generation++
     window.removeEventListener('deviceorientation', this.onSensor)
     window.removeEventListener('devicemotion', this.onMotion)
     this.motion = undefined

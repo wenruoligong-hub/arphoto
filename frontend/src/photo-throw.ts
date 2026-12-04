@@ -9,20 +9,17 @@ export const LAUNCH_MS = 1320
 export class PhotoThrow {
   phase: ThrowPhase = 'ready'
   tip: Point = { x:.5,y:.5 }
-  destination: Point = this.tip
   started = 0
-  private startPoint: Point = this.tip
-  private previous: Point = this.tip
   private lastHand = -Infinity
   private lastTime = -Infinity
   private identity = ''
   private touch = false
-  private pendingThrow = false
+  private released = false
 
   reset() {
     this.phase='ready'
     this.lastHand=this.lastTime=-Infinity
-    this.touch=this.pendingThrow=false
+    this.touch=this.released=false
   }
 
   progress(now: number) {
@@ -32,7 +29,7 @@ export class PhotoThrow {
 
   grab(point: Point, now: number, identity: string, touch=false) {
     if (this.phase !== 'ready') return false
-    this.tip=this.startPoint=this.previous={...point}
+    this.tip={...point}
     this.identity=identity
     this.lastHand=this.lastTime=this.started=now
     this.touch=touch
@@ -40,16 +37,13 @@ export class PhotoThrow {
     return true
   }
 
-  launch(point: Point, now: number) {
+  launch(now: number) {
     if (this.phase !== 'held') return
-    const dx=point.x-this.startPoint.x, dy=point.y-this.startPoint.y
-    this.destination={ x:Math.max(.17,Math.min(.83,point.x+dx*.30)),
-      y:Math.max(.17,Math.min(.83,point.y+dy*.30)) }
     this.phase='launching'
     this.started=now
   }
 
-  update(now: number, anchored: boolean, hand: ThrowHand | undefined, aspect: number) {
+  update(now: number, anchored: boolean, hand?: ThrowHand) {
     if (this.phase === 'launching' && this.progress(now) === 1) this.phase='placed'
     if (this.phase === 'launching' || this.phase === 'placed') return
     if (this.phase === 'ready') {
@@ -57,19 +51,14 @@ export class PhotoThrow {
         this.grab(hand.point,now,hand.identity)
       return
     }
-    if (hand && !this.touch && hand.identity === this.identity && hand.time > this.lastTime) {
-      const distance=Math.hypot((hand.point.x-this.startPoint.x)*aspect,hand.point.y-this.startPoint.y)
-      const previousDistance=Math.hypot((this.previous.x-this.startPoint.x)*aspect,this.previous.y-this.startPoint.y)
-      const dt=Math.max(.018,(hand.time-this.lastTime)/1000)
-      const speed=(distance-previousDistance)/dt
+    if (hand && !this.touch && !this.released && hand.identity === this.identity && hand.time > this.lastTime) {
       this.tip={...hand.point}
       this.lastHand=now
       this.lastTime=hand.time
-      this.previous=this.tip
-      if (distance>.055 && (speed>.27 || (hand.gesture === 'RELEASE' && distance>.075))) this.pendingThrow=true
+      this.released=hand.gesture === 'RELEASE'
     }
-    if (!this.touch && now-this.lastHand > 680) { this.reset(); return }
+    if (!this.touch && !this.released && now-this.lastHand > 680) { this.reset(); return }
     if (this.phase === 'gathering' && this.progress(now) === 1) this.phase='held'
-    if (this.pendingThrow && this.phase === 'held') this.launch(this.tip,now)
+    if (this.released && this.phase === 'held') this.launch(now)
   }
 }

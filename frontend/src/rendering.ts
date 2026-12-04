@@ -172,12 +172,14 @@ export class SplatSceneManager {
     if (clear) this.current = undefined
   }
 
-  preview(yaw: number, pitch: number, zoom: number) {
+  preview(yaw: number, pitch: number, zoom: number, upperHalf = false, roll = 0) {
     if (!this.current || !this.mesh) return
     const { image_size: [width, height], focal_px: focal } = this.current.metadata
-    const fit = Math.min(this.width / width, this.height / height)
+    const targetHeight = upperHalf ? this.height / 2 : this.height
+    const fit = upperHalf ? Math.max(this.width / width,targetHeight / height) * 1.15
+      : Math.min(this.width / width,targetHeight / height)
     const k = { width, height, fx: focal * zoom, fy: focal * zoom, cx: width / 2, cy: height / 2 }
-    projection(k, { scale: fit, x: (this.width-width*fit)/2, y: (this.height-height*fit)/2,
+    projection(k, { scale: fit, x: (this.width-width*fit)/2, y: (targetHeight-height*fit)/2,
       width: this.width, height: this.height }, this.camera.projectionMatrix, .005, 80)
     this.camera.projectionMatrixInverse.copy(this.camera.projectionMatrix).invert()
     this.object.position.set(0, 0, 0)
@@ -192,6 +194,7 @@ export class SplatSceneManager {
     this.previewTarget.addScaledVector(this.previewOffset, .24)
     this.camera.up.set(0, 1, 0)
     this.camera.lookAt(this.previewTarget)
+    if (upperHalf) this.camera.rotateZ(roll)
     this.camera.updateMatrixWorld(true)
   }
 
@@ -204,9 +207,19 @@ export class SplatSceneManager {
     this.camera.updateMatrixWorld(true)
   }
 
-  draw() {
+  draw(upperHalf = false) {
     if (this.lost) return
-    this.renderer.render(this.stage, this.camera)
+    if (upperHalf) {
+      // Keep the lower half transparent for both the live camera and the recorder.
+      this.renderer.clear()
+      this.renderer.setScissor(0,this.height/2,this.width,this.height/2)
+      this.renderer.setScissorTest(true)
+    }
+    try {
+      this.renderer.render(this.stage, this.camera)
+    } finally {
+      if (upperHalf) this.renderer.setScissorTest(false)
+    }
     if (this.mesh && this.object.visible && (this.spark.geometry as THREE.InstancedBufferGeometry).instanceCount > 0) this.firstRender = true
   }
 

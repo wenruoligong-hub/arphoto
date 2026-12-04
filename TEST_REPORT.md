@@ -27,7 +27,7 @@ SHARP 的网络在 MPS 上运行。报告中的时间覆盖其 `predict_image` �
 
 ## iPhone 17 Pro Max 验收
 
-本机 `xcrun devicectl list devices` 仅列出模拟设备。真机可在 Safari 的 `/diagnostics` 开启联调，测试摄像头授权、原照片距离和角度、指尖聚拢和外挥、IMU、锁屏和横竖屏恢复、竖屏录制及十分钟大场景性能，并导出 JSON。Playwright 的 WebKit 手机视窗结果属于桌面预检，真机 FPS 和交互延迟待测。
+本机 `xcrun devicectl list devices` 仅列出模拟设备。真机可在 Safari 的 `/diagnostics` 开启联调，测试摄像头和设备方向授权、照片距离和角度、指尖聚拢和松开展开、转动时的视角、锁屏和横竖屏恢复、竖屏录制及十分钟大场景性能。Playwright 的 WebKit 手机视窗结果属于桌面预检，真机 FPS 和交互延迟待测。
 
 单图 SHARP 主要适合近原始视角，极端侧角仍会显示拉伸、浮点与不可见区域缺失。AR 锚定依赖可见平面。手掌深度和局部扰动为空间近似，场景中的真实遮挡与 LiDAR 深度不在本地 Safari 实现范围内。
 
@@ -41,8 +41,9 @@ SHARP 的网络在 MPS 上运行。报告中的时间覆盖其 `predict_image` �
 
 ## 拍摄端照片 AR
 
-- 单元测试共 18 项，覆盖模糊小照片匹配、照片四角投影、丢手复位、捏合、外挥和脱离照片后的方向跟随。上一版用用户提供的拍摄端截图模拟摄像头输入，Chrome 识别到 `IMG_5107` 原照片，MediaPipe 从截图识别到 21 个手部关键点并触发粒子聚拢。平移截图里的手部区域模拟外挥后，模型完成展开，落点的估计相机深度从 0.40 米增至 1.07 米。
+- 单元测试共 18 项，覆盖模糊小照片匹配、照片四角投影、丢手复位、静止位置的松手、提前松手和脱离照片后的方向跟随。先前用用户提供的拍摄端截图模拟摄像头输入，Chrome 识别到 `IMG_5107` 原照片，MediaPipe 从截图识别到 21 个手部关键点并触发粒子聚拢。
 - Chrome 端到端用模拟摄像头分别验证 Worker 和主线程匹配。测试分别在聚拢前后将照片完全移出画面，等待超过原跟踪超时后仍完成聚拢、3D 展开和合成录制。逐像素比较合成画面上的原照片区域，确认聚拢后没有黑色遮罩。重置后重新入镜可重新建立锚点。
-- Chrome 和 WebKit 分别验证兼容展示页只有原图。Chrome 合成录制经 ffprobe 确认为 H.264 1280×720 MP4。测试视频和截图分别在 `logs/photo-transfer-record.mp4`、`logs/photo-transfer-held.png`、`logs/photo-transfer-placed.png`。
+- Chrome 440×956 竖屏用例注入静止手部关键点，验证松开触发场景展开。上半屏持续比较的区域有超过 85% 的像素发生场景变化，下半屏采样区域逐像素相同。模拟转动和俯仰验证 3D 视角左右与上下变化。另一用例验证拒绝方向权限后仍可拖动上半屏改变视角。
+- Chrome 和 WebKit 分别验证兼容展示页只有原图。Chrome 竖屏合成录制经 ffprobe 确认为 H.264 720×1280 MP4。测试视频和截图分别在 `logs/photo-transfer-record.mp4`、`logs/photo-transfer-held.png`、`logs/photo-transfer-placed.png`。
 - Playwright WebKit 的合成相机权限受限，拍摄端相机测试在 Chrome 完成。真实双机的捏合和外挥、不同环境的屏幕反光、遮挡下的识别与 iPhone 帧率尚待实测。
 - 浏览器回归 11 项通过，5 项按浏览器能力或重复覆盖规则跳过，包含真实上传与重建。上一版后端测试 8 项通过，1 项独立的 MPS 压测按配置跳过。

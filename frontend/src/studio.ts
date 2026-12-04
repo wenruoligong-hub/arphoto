@@ -188,6 +188,9 @@ export class Studio {
     const camera=this.camera.start().catch(error => {
       if (generation === this.modeChange) this.showCameraError(CameraManager.error(error))
     })
+    if (photoMode) void this.tracking.imu.enable(false).catch(error => {
+      if (generation === this.modeChange) this.log((error as Error).message,false)
+    })
     if (photoMode && this.scene) {
       const photo=new Image()
       photo.src=this.scene.assets['photo.jpg']
@@ -313,7 +316,7 @@ export class Studio {
       const valid = !!pose && state !== 'LOST'
       if (pose) this.view.tracked(pose, this.tracking.calibration)
       if (this.photoMode) {
-        this.transfer?.update(now,valid ? this.tracking.getPhotoQuad() : undefined,this.tracking.calibration,this.hands.hand)
+        this.transfer?.update(now,dt,valid ? this.tracking.getPhotoQuad() : undefined,this.tracking.calibration,this.hands.hand)
         if (this.transfer?.photoLocked) this.tracking.holdPhotoAnchor()
       }
       else this.interaction.update(now,dt,valid,state === 'TRACKING' ? this.hands.hand : undefined,this.tracking.calibration)
@@ -333,7 +336,7 @@ export class Studio {
         this.view.mesh?.updateVersion()
     }
     try {
-      this.view.draw()
+      this.view.draw(this.transfer?.upperHalf)
       if (!this.contextError && this.needsGpuSample && this.view.firstRender && this.view.object.visible) this.sampleGpu()
       if (ar) this.recorder.frame(now, this.video, this.canvas, this.view.width, this.view.height)
     } catch (error) {
@@ -420,9 +423,9 @@ export class Studio {
     switch (transfer.shot.phase) {
       case 'ready': return '已锁定，展示手机可以移开。捏合拇指和食指，或轻点画面'
       case 'gathering': return '照片粒子正在聚到指尖'
-      case 'held': return '挥手把粒子抛出去，也可点一下落点'
-      case 'launching': return '粒子飞向远处并展开'
-      case 'placed': return '3D 模型已展开'
+      case 'held': return '松开手指展开 3D 场景，也可轻点画面'
+      case 'launching': return '3D 场景正在展开'
+      case 'placed': return this.tracking.imu.hasOrientation ? '转动手机查看 3D 场景' : '拖动上半屏查看 3D 场景'
     }
   }
 
@@ -567,7 +570,7 @@ export class Studio {
     el('imu').addEventListener('click', () => {
       if (this.state !== 'ar') { el('debug-message').textContent = '请先开启 AR。'; return }
       void this.tracking.imu.enable().then(() => {
-        el('debug-message').textContent = this.photoMode ? '已启用方向跟随，平移沿用初始定位。' : '已启用短时方向预测，位置仍由定位卡解算。'
+        el('debug-message').textContent = this.photoMode ? '已启用方向跟随。' : '已启用短时方向预测，位置仍由定位卡解算。'
       },error => { el('debug-message').textContent = (error as Error).message })
     })
     const referenceInput = el<HTMLInputElement>('natural-file')
@@ -649,7 +652,10 @@ export class Studio {
     this.activePointers.set(event.pointerId, point)
     const dx = point.x-previous.x, dy = point.y-previous.y
     this.pointerTravel += Math.hypot(dx,dy)
-    if (this.photoMode) return
+    if (this.photoMode) {
+      if (this.transfer?.upperHalf && previous.y<.5 && this.activePointers.size === 1) this.transfer.dragView(dx,dy)
+      return
+    }
     if (this.activePointers.size >= 2) {
       const spread = this.spread()
       const ratio = this.pinchDistance > 8 ? spread/this.pinchDistance : 1
