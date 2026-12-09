@@ -1,0 +1,5 @@
+fastapi==0.135.1
+uvicorn==0.41.0
+numpy==2.2.6
+plyfile==1.1.2
+Pillow==11.3.0

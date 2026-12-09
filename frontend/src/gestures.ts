@@ -12,15 +12,16 @@ export type HandSample = {
 
 export class PinchDetector {
   held = false
-  contact = .28
-  release = .44
+  contact = .34
+  release = .50
   private count = 0
   private since = 0
 
   update(ratio: number, now: number): Gesture {
     const threshold = this.held ? ratio > this.release : ratio < this.contact
     this.count = threshold ? this.count + 1 : 0
-    if (this.count >= 2) {
+    // One frame closes the pinch, so it responds at once; opening needs two, so a flicker does not drop it.
+    if (this.count >= (this.held ? 2 : 1)) {
       this.count = 0
       this.held = !this.held
       if (this.held) this.since = now
@@ -132,7 +133,10 @@ export class HandTrackingManager {
   hz = 0
   samples = 0
   hand?: HandSample
+  /** Skip detection while no gesture can change anything, such as after the photo scene is placed. */
+  paused = false
   private worker?: Worker
+  private bitmapFallback = typeof createImageBitmap !== 'function' || typeof OffscreenCanvas === 'undefined'
   private model?: HandLandmarker
   private generation = 0
   private lastCapture = -Infinity
@@ -202,6 +206,7 @@ export class HandTrackingManager {
 
   update(video: HTMLVideoElement, now: number) {
     if (this.hand && now - this.hand.time > 240) this.hand = undefined
+    if (this.paused) { this.hand = undefined; return }
     if (this.status !== 'ready' || video.readyState < 2 || !video.videoWidth) return
     if (this.worker && now - this.sent > 1300 && Number.isFinite(this.sent)) {
       void this.useMain(this.generation)
@@ -214,6 +219,19 @@ export class HandTrackingManager {
     this.aspect = video.videoWidth / video.videoHeight
     const scale = Math.min(1, 448 / Math.max(video.videoWidth, video.videoHeight))
     const width = Math.round(video.videoWidth * scale), height = Math.round(video.videoHeight * scale)
+    if (this.worker && !this.bitmapFallback) {
+      const worker = this.worker, generation = this.generation
+      this.sent = now
+      void createImageBitmap(video, { resizeWidth: width, resizeHeight: height }).then(bitmap => {
+        if (this.worker !== worker || generation !== this.generation) { bitmap.close(); return }
+        worker.postMessage({ bitmap, time: now }, [bitmap])
+      }, () => {
+        if (this.worker !== worker || generation !== this.generation) return
+        this.bitmapFallback = true
+        this.sent = -Infinity
+      })
+      return
+    }
     if (this.canvas.width !== width) this.canvas.width = width
     if (this.canvas.height !== height) this.canvas.height = height
     this.ctx.drawImage(video, 0, 0, width, height)

@@ -33,3 +33,33 @@ def test_support_retains_foreground_and_uses_background_color_under_the_edge(tmp
     assert np.all(front['z'] > 2)
     assert np.all(back['f_dc_2'] > back['f_dc_0'])
     assert np.isfinite(support['scale_2']).all()
+    for expanded in (False, True):
+        support = support_points(xyz, np.ones(len(xyz), dtype=bool), photo, focal, (width, height),
+                                 dtype, expanded=expanded)
+        uv = np.column_stack((support['x'], support['y'])) / support['z'][:, None] * focal
+        assert (np.abs(uv) < np.array([width, height]) / 2).all()
+
+
+def test_ar_copy_only_for_large_scenes(tmp_path, monkeypatch):
+    import numpy as np
+    from plyfile import PlyData, PlyElement
+    from backend.app import assets
+    from backend.app.assets import PROPERTIES
+
+    def scene(count):
+        rng = np.random.default_rng(1)
+        raw = np.zeros(count, dtype=[(name, "<f4") for name in PROPERTIES])
+        raw["x"], raw["y"], raw["z"] = rng.uniform(-1, 1, count), rng.uniform(-1, 1, count), rng.uniform(1, 4, count)
+        raw["rot_0"], raw["opacity"] = 1, 3
+        for name in ("scale_0", "scale_1", "scale_2"):
+            raw[name] = -4
+        path = tmp_path / f"{count}.ply"
+        PlyData([PlyElement.describe(raw, "vertex")], byte_order="<").write(path)
+        return path
+
+    written = []
+    monkeypatch.setattr(assets, "write_compressed", lambda destination, vertices, indexes, *_: written.append(len(indexes)) or 1000)
+    monkeypatch.setattr(assets, "AR_THRESHOLD", 300)
+    assert assets.build_ar_asset(scene(250), tmp_path, 400, (640, 480), budget=200) == {}
+    assert assets.build_ar_asset(scene(800), tmp_path, 400, (640, 480), budget=200) == {"ar_gaussians": 200, "ar_bytes": 1000}
+    assert written == [200]

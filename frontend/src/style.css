@@ -52,6 +52,9 @@ p { color: var(--subtle); line-height: 1.65; }
 .panel { background: var(--surface); border: 1px solid var(--line); border-radius: 23px; }
 .create { padding: 26px; display: flex; flex-direction: column; }
 .create h2, .section-heading h2, .diag-list h2, .marker-info h2, .diag-aside h2 { font-size: 23px; letter-spacing: -.025em; }
+.model-options { margin: 14px 0; }
+.model-options input, .model-options select { min-width: 0; width: 100%; }
+#remote-consent-label:not([hidden]) { margin: 0 0 12px; display: block; font-size: 13px; }
 .create p { margin-top: 8px; max-width: 27ch; font-size: 15px; }
 .create small { margin-top: 15px; display: block; line-height: 1.5; color: var(--subtle); font-size: 12px; }
 .dropzone { border: 1px dashed #bda8fa6b; background: #b39aff0b; border-radius: 16px; margin-top: 22px; min-height: 152px; padding: 14px; display: grid; gap: 7px; place-content: center; justify-items: center; text-align: center; cursor: pointer; transition: background .2s ease,border-color .2s ease; }
@@ -107,9 +110,10 @@ dl div { display: flex; justify-content: space-between; gap: 14px; padding-block
 dd { margin: 0; color: #d7c7fc; text-align: right; font-size: 14px; }
 .studio { position: fixed; z-index: 5; inset: 0; isolation: isolate; background: radial-gradient(ellipse at 50% 42%,#272337,#15151f 55%,#101018 84%); }
 .studio[data-mode=ar] { background: #090911; }
-.camera, #gl { position: absolute; inset: 0; width: 100%; height: 100%; }
+.camera, #gl, #gpu { position: absolute; inset: 0; width: 100%; height: 100%; }
 .camera { object-fit: cover; z-index: 0; }
 #gl { z-index: 1; touch-action: none; }
+#gpu { z-index: 1; pointer-events: none; }
 .preview-matte { pointer-events: none; position: absolute; inset: 0; z-index: 2; background: linear-gradient(#0f0e19ad 0%, transparent 20%, transparent 78%, #101018d4); }
 .studio[data-photo-mode=true] .preview-matte { display: none; }
 .studio-head { display: flex; position: absolute; z-index: 3; gap: 16px; padding: max(14px,env(safe-area-inset-top)) max(15px,env(safe-area-inset-right)) 4px max(15px,env(safe-area-inset-left)); top: 0; left: 0; right: 0; align-items: start; }
@@ -124,8 +128,6 @@ dd { margin: 0; color: #d7c7fc; text-align: right; font-size: 14px; }
 .studio-status p { color: #fff; margin-top: 7px; font-size: 14px; text-shadow: 0 1px 6px black, 0 0 10px black; }
 .studio-actions { position: absolute; z-index: 3; bottom: calc(16px + env(safe-area-inset-bottom)); left: 50%; transform: translateX(-50%); display: flex; gap: 8px; align-items: center; padding: 8px; border: 1px solid #ffffff22; border-radius: 999px; background: #191924c9; backdrop-filter: blur(16px); }
 .preview-help { position: absolute; bottom: calc(90px + env(safe-area-inset-bottom)); left: 50%; transform: translateX(-50%); white-space: nowrap; z-index: 3; font-size: 14px; color: #e0d7ed; text-shadow: 0 1px 6px black; pointer-events: none; }
-.record > span { width: 18px; height: 18px; border-radius: 50%; background: #ff6c84; border: 1px solid #ffe8ef; display: block; }
-.record[aria-pressed=true] > span { border-radius: 4px; width: 15px; height: 15px; }
 .camera-message { width: min(420px,calc(100% - 30px)); position: absolute; z-index: 4; top: 50%; left: 50%; transform: translate(-50%,-50%); padding: 18px; }
 .camera-message p { margin-bottom: 11px; }
 .debug { position: absolute; z-index: 4; right: max(12px,env(safe-area-inset-right)); top: calc(max(14px,env(safe-area-inset-top)) + 56px); bottom: calc(78px + env(safe-area-inset-bottom)); width: min(365px,calc(100% - 24px)); overflow: auto; background: #191925f5; padding: 14px; box-shadow: 0 12px 38px #0008; }
@@ -144,7 +146,6 @@ dialog h2 { font-size: 24px; }
 dialog p { margin-block: 9px 14px; }
 dialog input { margin-top: 4px; }
 #pair-error { color: #ff9eb2; margin-block: 6px 0; }
-#record-preview { width: 100%; margin-top: 12px; max-height: 52dvh; background: #111; border-radius: 10px; }
 .toast { position: fixed; z-index: 10; bottom: calc(86px + env(safe-area-inset-bottom)); left: 50%; width: max-content; max-width: calc(100% - 24px); transform: translateX(-50%); padding: 10px 16px; background: #282436; box-shadow: 0 4px 22px #0505099c; border-radius: 14px; font-size: 14px; line-height: 1.52; }
 .visually-hidden { position: absolute; clip: rect(0 0 0 0); width: 1px; height: 1px; white-space: nowrap; overflow: hidden; }
 @media(max-width: 730px) {
@@ -197,3 +198,8 @@ body[data-page="display"] .topbar { display: none; }
   #preview-actions { gap: 4px; padding: 5px; }
   #preview-actions .button { padding-inline: 9px; }
 }
+/* Photo AR shows only the camera and the scene. */
+#studio[data-photo-mode="true"] .studio-head,
+#studio[data-photo-mode="true"] .studio-status,
+#studio[data-photo-mode="true"] #ar-controls,
+#studio[data-photo-mode="true"] #debug { display: none !important; }

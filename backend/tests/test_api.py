@@ -112,3 +112,20 @@ def test_actual_worker_reports_missing_checkpoint(tmp_path, monkeypatch):
         assert "checkpoint is missing" in (tmp_path / "jobs" / f"{job['id']}.log").read_text()
         assert not (tmp_path / "uploads" / job["id"]).exists()
         assert client.get(f"/api/jobs/{job['id']}/assets").status_code == 404
+
+
+def test_scene_assets_revalidate_instead_of_redownloading(client, tmp_path):
+    import json
+    from backend.app.jobs import JobStore
+    pair(client)
+    job = send(client).json()
+    output = tmp_path / "outputs" / job["id"]
+    output.mkdir(parents=True)
+    for name in ("original.ply", "mobile.compressed.ply", "thumbnail.webp", "photo.jpg"):
+        (output / name).write_bytes(b"x" * 64)
+    (output / "metadata.json").write_text(json.dumps({"gaussians": 1}))
+    JobStore(tmp_path).update(job["id"], "completed")
+    first = client.get(f"/api/scenes/{job['id']}/asset/original.ply")
+    assert first.status_code == 200 and first.headers["cache-control"] == "private, no-cache"
+    again = client.get(f"/api/scenes/{job['id']}/asset/original.ply", headers={"If-None-Match": first.headers["etag"]})
+    assert again.status_code == 304 and not again.content

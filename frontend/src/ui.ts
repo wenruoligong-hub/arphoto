@@ -6,6 +6,8 @@ export const seconds = (value: number) => `${value.toFixed(1)} 秒`
 let toastTimer: number | undefined
 
 export function toast(message: string) {
+  // Photo AR shows only the scene; messages stay in the diagnostics log.
+  if (document.getElementById('studio')?.dataset.photoMode === 'true') return
   const target = el('toast')
   clearTimeout(toastTimer)
   target.textContent = message
@@ -53,11 +55,3 @@ export function capacity() {
   }
 }
 
-const recordingTypes = ['video/mp4;codecs=avc1.424028', 'video/mp4', 'video/webm;codecs=vp8', 'video/webm']
-
-export function recordingCapability() {
-  const capture = typeof HTMLCanvasElement.prototype.captureStream === 'function'
-  const recorder = typeof MediaRecorder !== 'undefined'
-  const mime = recorder ? recordingTypes.find(type => MediaRecorder.isTypeSupported(type)) : undefined
-  return { capture, recorder, mime: mime ?? 'unavailable' }
-}

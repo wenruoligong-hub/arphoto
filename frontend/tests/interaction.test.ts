@@ -3,16 +3,17 @@ import { PerspectiveCamera, Vector3 } from 'three'
 import { PinchDetector } from '../src/gestures'
 import { HandProjector, InteractionStateMachine } from '../src/interaction'
 
-it('confirms contact, holds through jitter, and confirms release', () => {
+it('closes on the first touching frame, holds through jitter, and confirms release', () => {
   const pinch = new PinchDetector()
-  expect(pinch.update(.2,0)).toBe('NONE')
-  expect(pinch.update(.31,40)).toBe('NONE')
-  expect(pinch.update(.21,80)).toBe('NONE')
-  expect(pinch.update(.23,120)).toBe('PINCH')
-  expect(pinch.update(.38,160)).toBe('PINCH_HOLD')
-  expect(pinch.duration(160)).toBe(40)
-  expect(pinch.update(.50,200)).toBe('PINCH_HOLD')
-  expect(pinch.update(.51,240)).toBe('RELEASE')
+  expect(pinch.update(.4,0)).toBe('NONE')
+  expect(pinch.update(.33,40)).toBe('PINCH')
+  expect(pinch.update(.45,80)).toBe('PINCH_HOLD')
+  expect(pinch.duration(80)).toBe(40)
+  // A single open frame is treated as jitter.
+  expect(pinch.update(.53,120)).toBe('PINCH_HOLD')
+  expect(pinch.update(.47,160)).toBe('PINCH_HOLD')
+  expect(pinch.update(.52,200)).toBe('PINCH_HOLD')
+  expect(pinch.update(.55,240)).toBe('RELEASE')
   expect(pinch.update(.40,280)).toBe('NONE')
 })
 

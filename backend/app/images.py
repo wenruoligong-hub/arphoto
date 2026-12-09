@@ -23,28 +23,33 @@ def check_image(path: Path):
         raise InvalidImage("无法读取图片。请选择有效的 JPEG、PNG、WebP 或 HEIC/HEIF。") from error
 
 
-def prepare_image(source: Path, destination: Path):
+def to_srgb(image):
+    """Upright sRGB copy without metadata: EXIF orientation, alpha on white, ICC profile converted."""
+    profile = image.info.get("icc_profile")
+    image = ImageOps.exif_transpose(image)
+    if "A" in image.getbands() or "transparency" in image.info:
+        with image.convert("RGBA") as rgba:
+            background = Image.new("RGB", rgba.size, "white")
+            background.paste(rgba, mask=rgba.getchannel("A"))
+            image = background
+    if profile:
+        try:
+            image = ImageCms.profileToProfile(
+                image, io.BytesIO(profile), ImageCms.createProfile("sRGB"), outputMode="RGB"
+            )
+        except (ImageCms.PyCMSError, OSError):
+            image = image.convert("RGB")
+    return image.convert("RGB")
+
+
+def prepare_image(source: Path, destination: Path, max_side=2400):
     with Image.open(source, formats=SUPPORTED) as image:
         exif = image.getexif()
         camera = exif.get_ifd(0x8769)
         focal_35 = camera.get(41989, exif.get(41989))
         focal_mm = camera.get(37386, exif.get(37386))
-        profile = image.info.get("icc_profile")
-        image = ImageOps.exif_transpose(image)
-        if "A" in image.getbands() or "transparency" in image.info:
-            with image.convert("RGBA") as rgba:
-                background = Image.new("RGB", rgba.size, "white")
-                background.paste(rgba, mask=rgba.getchannel("A"))
-                image = background
-        if profile:
-            try:
-                image = ImageCms.profileToProfile(
-                    image, io.BytesIO(profile), ImageCms.createProfile("sRGB"), outputMode="RGB"
-                )
-            except (ImageCms.PyCMSError, OSError):
-                image = image.convert("RGB")
-        image = image.convert("RGB")
-        image.thumbnail((2400, 2400), Image.Resampling.LANCZOS)
+        image = to_srgb(image)
+        image.thumbnail((max_side, max_side), Image.Resampling.LANCZOS)
         size = image.size
         # No private EXIF or original filename is published in the asset.
         image.save(destination / "photo.jpg", quality=95, subsampling=0)

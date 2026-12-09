@@ -6,14 +6,14 @@ from PIL import Image
 from scipy.ndimage import distance_transform_edt, median_filter
 
 
-def background_donors(depth):
+def background_donors(depth, radius_fraction=.115):
     """Extend visible background under nearby foreground along depth edges."""
     height, width = depth.shape
     donors_y, donors_x = np.indices(depth.shape)
     donors_y = donors_y.copy()
     donors_x = donors_x.copy()
     distance = np.zeros(depth.shape, dtype=np.float32)
-    radius = max(4, round(min(height, width) * .115))
+    radius = max(4, round(min(height, width) * radius_fraction))
     directions = ((0, 1), (1, 0), (0, -1), (-1, 0), (1, 1), (-1, 1), (1, -1), (-1, -1))
     for step in range(1, radius + 1):
         for dy, dx in directions:
@@ -36,7 +36,7 @@ def background_donors(depth):
     return donors_y, donors_x, distance
 
 
-def support_points(xyz, visible, photo: Path, focal_px: float, size: tuple[int, int], dtype):
+def support_points(xyz, visible, photo: Path, focal_px: float, size: tuple[int, int], dtype, *, expanded=False):
     width, height = size
     factor = min(240 / max(width, height), 1)
     cols, rows = max(8, round(width * factor)), max(8, round(height * factor))
@@ -56,23 +56,18 @@ def support_points(xyz, visible, photo: Path, focal_px: float, size: tuple[int, 
 
     with Image.open(photo) as image:
         color = np.asarray(image.convert("RGB").resize((cols, rows), Image.Resampling.LANCZOS), dtype=np.float32) / 255
-    near_y, near_x, gap = background_donors(depth)
+    near_y, near_x, gap = background_donors(depth, .17 if expanded else .115)
     scatter = gap > 0
     yy, xx = np.indices(depth.shape)
 
-    # Preserve observed detail on the original splats. This layer sits just behind them.
-    margin = max(2, round(min(cols, rows) * .06))
-    padded_depth = np.pad(depth, margin, mode="edge")
-    padded_color = np.pad(color, ((margin, margin), (margin, margin), (0, 0)), mode="edge")
-    py, px = np.indices(padded_depth.shape)
-    px, py = px - margin, py - margin
-    edge = np.maximum.reduce([-px, -py, px - cols + 1, py - rows + 1, np.zeros_like(px)])
-    usable = np.pad(gap_distance < 9, margin, mode="edge")
-    depth_values = np.concatenate((padded_depth[usable] * 1.045, depth[near_y[scatter], near_x[scatter]] * 1.023))
-    gx = np.concatenate((px[usable], xx[scatter]))
-    gy = np.concatenate((py[usable], yy[scatter]))
-    rgb = np.concatenate((padded_color[usable], color[near_y[scatter], near_x[scatter]]))
-    alpha = np.concatenate((.84 - .54 * (edge[usable] / margin) ** 1.7,
+    # Only use observed photo rays. Clamping pixels outside the photo repeats
+    # the same edge colour along an entire row or column as the camera moves.
+    usable = gap_distance < 9
+    depth_values = np.concatenate((depth[usable] * 1.045, depth[near_y[scatter], near_x[scatter]] * 1.023))
+    gx = np.concatenate((xx[usable], xx[scatter]))
+    gy = np.concatenate((yy[usable], yy[scatter]))
+    rgb = np.concatenate((color[usable], color[near_y[scatter], near_x[scatter]]))
+    alpha = np.concatenate((np.full(usable.sum(), .84, dtype=np.float32),
                             .88 - .30 * np.clip(gap[scatter] / (min(rows, cols) * .16), 0, 1)))
     sigma_x = depth_values * width / (cols * focal_px) * .70
     sigma_y = depth_values * height / (rows * focal_px) * .70

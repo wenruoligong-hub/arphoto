@@ -4,9 +4,28 @@ import type { Quad } from './photo-geometry'
 
 const detector = new AR.Detector({ dictionaryName: 'ARUCO_MIP_36h12', maxHammingDistance: 2 })
 let natural: NaturalFeatureTracker | undefined
-type Frames = { type: 'frame'; image: ImageData; timestamp: number; sequence: number;
+type Frames = { type: 'frame'; image?: ImageData; bitmap?: ImageBitmap; timestamp: number; sequence: number;
   mode: 'aruco'|'natural'|'photo' }
 type Template = { type: 'template'; image: ImageData; request: number; photoMode: boolean }
+
+let canvas: OffscreenCanvas | undefined
+let context: OffscreenCanvasRenderingContext2D | null = null
+function bitmapToImageData(bitmap: ImageBitmap) {
+  try {
+    const w = bitmap.width, h = bitmap.height
+    if (!canvas) {
+      canvas = new OffscreenCanvas(w, h)
+      context = canvas.getContext('2d', { willReadFrequently: true })
+    } else if (canvas.width !== w || canvas.height !== h) {
+      canvas.width = w
+      canvas.height = h
+    }
+    context!.drawImage(bitmap, 0, 0, w, h)
+    return context!.getImageData(0, 0, w, h)
+  } finally {
+    bitmap.close()
+  }
+}
 
 self.onmessage = async ({ data }: MessageEvent<Frames | Template>) => {
   if (data.type === 'template') {
@@ -22,9 +41,10 @@ self.onmessage = async ({ data }: MessageEvent<Frames | Template>) => {
     }
     return
   }
-  const { image, timestamp, sequence, mode } = data
+  const { timestamp, sequence, mode } = data
   const started = performance.now()
   try {
+    const image = data.bitmap ? bitmapToImageData(data.bitmap) : data.image!
     let marker: Marker | undefined, photo: Quad | undefined, featureQuality: number | undefined, inliers: number | undefined
     if (mode === 'aruco') {
       marker=detector.detect(image).find(item => item.id === 42)

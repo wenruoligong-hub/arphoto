@@ -14,6 +14,7 @@
     "@sparkjsdev/spark": "2.4.0",
     "js-aruco2": "2.0.0",
     "jsfeat": "0.0.8",
+    "playcanvas": "2.24.3",
     "three": "0.180.0"
   },
   "devDependencies": {

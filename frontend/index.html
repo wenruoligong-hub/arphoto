@@ -35,10 +35,18 @@
     <div class="workspace">
       <section class="panel create">
         <h2>创建空间照片</h2>
-        <p>照片上传到已配对的 Mac，推理与存储都在局域网内完成。</p>
+        <p id="generation-info">照片上传到已配对的 Mac，由 Apple SHARP 在本机重建。</p>
+        <div class="fieldgrid model-options">
+          <label>生成模型<select id="engine"><option value="sharp">Apple SHARP</option></select></label>
+          <label id="projection-label" hidden>照片类型<select id="projection"></select></label>
+          <label id="profile-label">SHARP 模式<select id="profile"><option value="native">原版</option><option value="patch">分块细化</option></select></label>
+          <label>点数上限<select id="point-budget"><option value="">模型默认</option><option value="1000000">100 万</option><option value="2000000">200 万</option><option value="4000000">400 万</option><option value="8000000">800 万</option></select></label>
+          <label id="fov-label">横向视角（可选）<select id="generation-fov"><option value="">自动（读取照片信息）</option><option value="26">26° · iPhone 长焦 3×</option><option value="35">35°</option><option value="45">45°</option><option value="55">55°</option><option value="65">65°</option><option value="69.4">69.4° · iPhone 主摄 1×</option><option value="75">75°</option><option value="85">85°</option><option value="95">95°</option><option value="108">108° · iPhone 超广角 0.5×</option><option value="120">120°</option></select></label>
+        </div>
+        <label id="remote-consent-label" hidden><input id="remote-consent" type="checkbox"> 同意将所选照片发送到这项远程服务</label>
         <label id="dropzone" class="dropzone" for="photo-input" tabindex="0">
           <span class="upload-icon" data-icon="upload" aria-hidden="true"></span>
-          <strong>从相册选取照片</strong><span>或将文件拖放到这里</span>
+          <strong id="dropzone-title">从相册选取照片</strong><span>或将文件拖放到这里</span>
         </label>
         <input id="photo-input" class="visually-hidden" type="file" accept="image/jpeg,image/png,image/webp,image/heic,image/heif,.jpg,.jpeg,.png,.webp,.heic,.heif">
         <small id="upload-formats">JPG · PNG · WebP · HEIC/HEIF　/　最多 30 MB</small>
@@ -122,20 +130,18 @@
       <button id="ar-reset" class="button control-square" title="重置锚点" aria-label="重置锚点" type="button"><span data-icon="reset"></span></button>
       <button id="ar-tool" class="button subtle" type="button" aria-pressed="false">移动</button>
       <button id="ar-expand" class="button primary" type="button">放置并展开</button>
-      <button id="ar-record" class="button control-square record" type="button" title="开始录制" aria-label="开始录制"><span></span></button>
     </div>
     <div class="camera-message panel" id="camera-error" hidden><p id="camera-error-text"></p><button id="camera-retry" type="button" class="button primary">重试</button><button id="camera-back" type="button" class="button subtle">返回预览</button></div>
     <aside id="debug" class="debug panel" hidden aria-label="调试面板">
       <h3>设备调试</h3>
       <div class="fieldgrid">
-        <label>画质<select id="quality"><option value="auto">自动 · 优先细节</option><option value="low">流畅</option><option value="medium">均衡</option><option value="high">高清 · 全量</option></select></label>
         <label><span id="marker-size-label">定位卡边长（cm）</span><input id="marker-size" type="number" min="5" max="100" step=".5" value="15"></label>
         <label>长边视野（°）<input id="camera-fov" type="number" min="40" max="95" step=".1" value="68"></label>
         <label>标定镜头距离（cm）<input id="calibration-distance" type="number" min="15" max="250" value="50"></label>
         <label>平移平滑（ms）<input id="position-tau" type="number" min="25" max="380" value="95" step="5"></label>
         <label>旋转平滑（ms）<input id="rotation-tau" type="number" min="25" max="380" value="110" step="5"></label>
-        <label>捏合阈值<input id="pinch-in" type="number" min=".12" max=".48" step=".01" value=".28"></label>
-        <label>松开阈值<input id="pinch-out" type="number" min=".25" max=".75" step=".01" value=".44"></label>
+        <label>捏合阈值<input id="pinch-in" type="number" min=".12" max=".48" step=".01" value=".34"></label>
+        <label>松开阈值<input id="pinch-out" type="number" min=".25" max=".75" step=".01" value=".50"></label>
       </div>
       <div class="debug-actions">
         <button id="calibrate" type="button" class="button subtle">正面距离标定</button>
@@ -143,7 +149,6 @@
         <button id="natural-select" type="button" class="button subtle">实验 · 选择平面参考图</button>
         <button id="natural-clear" type="button" class="button subtle" hidden>切回定位卡</button>
         <input type="file" id="natural-file" accept="image/jpeg,image/png,image/webp" class="visually-hidden">
-        <button id="use-original" type="button" class="button subtle">加载原始 PLY</button>
         <button id="endurance" type="button" class="button subtle">10 分钟测试</button>
         <button id="debug-export" type="button" class="button subtle">导出 JSON</button>
       </div>
@@ -161,11 +166,6 @@
       <p id="pair-error" role="status"></p>
       <div class="job-actions"><button class="button subtle" type="button" id="pair-cancel">取消</button><button class="button primary" type="submit">连接</button></div>
     </form>
-  </dialog>
-  <dialog id="record-dialog" class="panel">
-    <h2>录制完成</h2>
-    <video id="record-preview" controls playsinline></video>
-    <div class="job-actions"><button id="record-close" class="button subtle" type="button">关闭</button><a id="record-download" class="button subtle" download>下载</a><button id="record-share" class="button primary" type="button" hidden>分享视频</button></div>
   </dialog>
   <div id="toast" class="toast panel" role="status" aria-live="polite" hidden></div>
   <script type="module" src="/src/main.ts"></script>

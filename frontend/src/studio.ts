@@ -1,13 +1,14 @@
-import { sceneAsset, type Scene, type SceneAsset } from './api'
+import { Vector3 } from 'three'
+import { cover } from './geometry'
+import { hasRoomPreview, sceneAsset, type Scene, type SceneAsset } from './api'
 import { CameraManager } from './camera'
 import { HandTrackingManager } from './gestures'
 import { InteractionStateMachine, SpatialInteraction } from './interaction'
-import { AdaptiveQualityManager, type QualityChoice } from './performance'
+import { AdaptiveQualityManager } from './performance'
 import { PhotoTransfer } from './photo-transfer'
-import { ARRecorder } from './recording'
 import { SplatSceneManager } from './rendering'
 import { MarkerTrackingProvider } from './tracking'
-import { capacity, el, megabytes, number, recordingCapability, toast } from './ui'
+import { capacity, el, megabytes, number, toast } from './ui'
 
 type Mode = 'closed' | 'preview' | 'ar'
 type Coordinates = { x: number; y: number }
@@ -15,7 +16,16 @@ type Endurance = { start: number; frames: number; losses: number; checksum: numb
   minFps: number; maxP95: number; limited: number; finished?: number; interrupted?: string }
 
 const labels = { TRACKING: '定位稳定', LIMITED: '跟踪受限', LOST: '寻找定位卡', RELOCALIZING: '正在恢复定位' }
-const TERMINATE_RECORDING_AFTER = 180
+// The camera is requested at up to 30 fps.
+const AR_FALLBACK_FPS = 30
+const LONG_PRESS_MS = 650
+const ULTRA_ASSET: SceneAsset = 'original'
+const ULTRA_DPR = 3
+// Photo AR draws over the camera at 30 fps with the lighter AR copy of large scenes and near-invisible
+// splats dropped. It renders at 3x while the view holds still and at 2x while it moves (see rendering.ts).
+const AR_DPR = 3
+const AR_ASSET: SceneAsset = 'ar'
+const AR_MIN_ALPHA = 2 / 255
 
 function cap(number: number, min: number, max: number) {
   return Math.min(Math.max(number, min), max)
@@ -28,7 +38,6 @@ export class Studio {
   readonly quality = new AdaptiveQualityManager()
   readonly camera: CameraManager
   readonly interaction: SpatialInteraction
-  readonly recorder = new ARRecorder()
   private readonly root = el('studio')
   private readonly canvas = el<HTMLCanvasElement>('gl')
   private readonly video = el<HTMLVideoElement>('camera')
@@ -45,6 +54,10 @@ export class Studio {
   private modeChange = 0
   private frameId = 0
   private lastFrame = 0
+  private pacedAt = 0
+  private readonly up = new Vector3()
+  private reportedAt = 0
+  private pacedVideoFrame?: number
   private lastDisplay = -Infinity
   private previewYaw = 0
   private previewPitch = 0
@@ -53,6 +66,7 @@ export class Studio {
   private activePointers = new Map<number, Coordinates>()
   private pinchDistance = 0
   private pointerTravel = 0
+  private pointerStart = 0
   private capturedCamera = false
   private cameraResolution?: { width: number; height: number; facing: string }
   private maxLandmarks = 0
@@ -62,8 +76,6 @@ export class Studio {
   private visualTest = false
   private gpuSample = false
   private needsGpuSample = true
-  private currentFile?: File
-  private currentUrl?: string
   private endurance?: Endurance
   private lastReport: Record<string, unknown> = {}
   private contextError = false
@@ -71,6 +83,22 @@ export class Studio {
 
   constructor(private readonly states: InteractionStateMachine, private readonly onClose: (report: object) => void,
               private readonly exportReport: () => void) {
+    // `?bench` exposes GPU frame times to the performance tests; nothing is collected otherwise.
+    if (new URLSearchParams(location.search).has('bench'))
+      Object.defineProperty(window,'spatialBench',{ value:{ gpuMs:() => this.view.benchGpuMs(), scale:(value?: number) => this.view.benchScale(value),
+        noSupport:() => { this.view.benchNoSupport=true },
+        // Camera-relative metres, fixed in the room once set.
+        offset:(x: number, y: number, z: number) => { if (this.transfer) this.transfer.benchOffset=new Vector3(x,y,z).applyQuaternion(this.view.camera.quaternion) },
+        // Draw the current view back to back with the GPU kept busy, and return milliseconds per frame.
+        drawLoop:(frames: number, regenerate=false) => {
+          const gl=this.view.gl, pixel=new Uint8Array(4)
+          // Reading a pixel back waits for the GPU; finish() alone does not in Chrome.
+          const sync=() => gl.readPixels(0,0,1,1,gl.RGBA,gl.UNSIGNED_BYTE,pixel)
+          this.view.draw(); sync()
+          const start=performance.now()
+          for (let i=0;i<frames;i++) { if (regenerate) this.view.mesh?.updateVersion(); this.view.draw(); sync() }
+          return (performance.now()-start)/frames
+        } }, configurable:true })
     this.view = new SplatSceneManager(this.canvas, message => this.log(message), lost => {
       this.contextError = lost
       this.needsGpuSample = true
@@ -108,9 +136,9 @@ export class Studio {
     this.updateButtons()
     this.states.to('SCENE_READY')
     el('studio-title').textContent = scene.title
-    this.showAsset(sceneAsset(scene, 'detail'))
+    this.showAsset(sceneAsset(scene, ULTRA_ASSET))
     if (!this.frameId) this.frameId = requestAnimationFrame(this.frame)
-    if (this.view.mesh && this.view.current?.id === scene.id && this.view.asset?.kind !== 'original') {
+    if (this.view.mesh && this.view.current?.id === scene.id && this.view.asset?.kind === 'original') {
       this.showAsset(this.view.asset)
       return
     }
@@ -119,29 +147,8 @@ export class Studio {
 
   private showAsset(asset: ReturnType<typeof sceneAsset> | undefined) {
     if (!asset) return
-    const label=this.maximumPhotoDetail && asset.kind === 'original' ? '极清' : asset.label
+    const label=asset.kind === 'original' ? '极清' : asset.label
     el('studio-details').textContent = `${label} · ${number.format(asset.splats)} 高斯 · ${megabytes(asset.bytes)}`
-    if (this.scene) el('use-original').textContent=asset.kind === 'original' ? `使用${sceneAsset(this.scene,'detail').label}` : '加载原始 PLY'
-  }
-
-  private async syncPhotoAsset() {
-    const scene=this.scene
-    if (!this.photoMode || !scene || !this.video.srcObject || !this.view.mesh || this.view.loading) return
-    const preferred=this.maximumPhotoDetail ? 'original' : 'detail'
-    if (this.view.asset?.kind === sceneAsset(scene,preferred).kind) return
-    const generation=this.modeChange
-    const button=el<HTMLButtonElement>('use-original')
-    button.disabled=true
-    try {
-      // Keep the current mesh visible while the selected asset initializes.
-      await this.view.load(scene,preferred)
-      if (scene === this.scene) this.showAsset(this.view.asset)
-    } catch {
-      if (generation === this.modeChange) this.log('所选模型加载失败，继续使用已加载的高斯模型。')
-    } finally {
-      if (scene === this.scene && !this.view.loading) button.disabled=false
-      if (generation === this.modeChange && preferred !== (this.maximumPhotoDetail ? 'original' : 'detail')) void this.syncPhotoAsset()
-    }
   }
 
   private async loadRoamSupport() {
@@ -153,28 +160,21 @@ export class Studio {
     }
   }
 
-  private async load(scene: Scene, preference: SceneAsset = 'detail') {
+  private async load(scene: Scene) {
     const id = ++this.loadId
     this.needsGpuSample = true
     this.gpuSample = false
     this.glError = false
     this.view.unload()
-    this.message('正在读取并解码高斯模型…')
+    this.message('正在读取并解码极清高斯模型…')
     el<HTMLButtonElement>('open-ar').disabled = true
-    el<HTMLButtonElement>('use-original').disabled = true
     try {
       const progress = (ratio?: number) => {
         if (id !== this.loadId) return
-        if (ratio !== undefined && ratio < 1) this.message(`正在下载高斯模型 · ${Math.round(ratio*100)}%`)
+        if (ratio !== undefined && ratio < 1) this.message(`正在下载极清高斯模型 · ${Math.round(ratio*100)}%`)
         else this.message('正在初始化高斯渲染…')
       }
-      try {
-        await this.view.load(scene, preference, progress)
-      } catch (error) {
-        if (id !== this.loadId || sceneAsset(scene, preference).kind !== 'detail') throw error
-        this.log('高清场景读取失败，已改用移动版。', false)
-        await this.view.load(scene, 'mobile', progress)
-      }
+      await this.view.load(scene, ULTRA_ASSET, progress)
       if (id !== this.loadId) return
       this.showAsset(this.view.asset)
       this.message('')
@@ -185,10 +185,7 @@ export class Studio {
       this.log(String(error))
       throw error
     } finally {
-      if (id === this.loadId) {
-        el<HTMLButtonElement>('open-ar').disabled = !this.view.mesh
-        el<HTMLButtonElement>('use-original').disabled = false
-      }
+      if (id === this.loadId) el<HTMLButtonElement>('open-ar').disabled = !this.view.mesh
     }
   }
 
@@ -198,6 +195,8 @@ export class Studio {
     const generation = ++this.modeChange
     this.state = 'ar'
     this.photoMode=photoMode
+    this.view.resetResolution()
+    if (photoMode) history.pushState({ spatialAr:true }, '')
     this.photoError=''
     this.photoReady = false
     this.view.object.visible=false
@@ -239,13 +238,21 @@ export class Studio {
     await camera
     if (generation !== this.modeChange) return
     this.cameraMode = this.video.videoWidth ? '已启动' : this.cameraMode
-    void this.syncPhotoAsset()
     void this.loadRoamSupport()
+    if (photoMode) void this.swapAsset(AR_ASSET)
+    // WebGPU is opt-in, to compare it against WebGL on real phones: `?webgpu` sorts in a Worker when the view
+    // changed, like WebGL; `?webgpu=gpu-sort` sorts on the GPU every frame. WebGL stays the fallback.
+    const webgpu=new URLSearchParams(location.search).get('webgpu')
+    if (photoMode && webgpu !== null) void this.view.enableWebGpu(webgpu === 'gpu-sort' ? 'gpu' : 'cpu').then(enabled => {
+      if (generation !== this.modeChange) this.view.disableWebGpu()
+      else if (!enabled) this.log('WebGPU 不可用，照片 AR 继续使用 WebGL 渲染。', false)
+    })
   }
 
   openDebug() { el('debug').hidden = false }
 
   private leaveAr() {
+    const restore = this.photoMode && (this.view.asset?.kind === 'ar' || this.view.pendingAsset === 'ar')
     this.modeChange++
     this.transfer?.dispose()
     this.transfer=undefined
@@ -256,19 +263,23 @@ export class Studio {
       el('marker-size-label').textContent='定位卡边长（cm）'
     }
     this.photoMode=false
+    this.view.disableWebGpu()
+    // The preview shows the full scene again; the revalidated download is usually served from cache.
+    if (restore) void this.swapAsset(ULTRA_ASSET)
     this.tracking.stop()
     this.hands.stop()
     this.camera?.stop()
     this.video.hidden = true
     el('camera-error').hidden = el('natural-clear').hidden = true
     this.activePointers.clear()
-    if (this.recorder.active) void this.stopRecording()
     this.finishEndurance('退出 AR')
     this.states.to('SCENE_READY')
   }
 
   private exit() {
     if (this.state === 'ar') {
+      // Leaving by a control rather than the back gesture: drop the history entry AR added.
+      if (this.photoMode && (history.state as { spatialAr?: boolean } | null)?.spatialAr) history.back()
       this.recordReport()
       this.leaveAr()
       this.state = 'preview'
@@ -294,9 +305,9 @@ export class Studio {
     close.setAttribute('aria-label', ar ? '退出 AR' : '退出预览')
     close.title = ar ? '退出 AR' : '退出预览'
     el('preview-actions').hidden = el('preview-help').hidden = ar
+    el('preview-help').textContent = hasRoomPreview(this.scene) ? '拖动环视 · 双指前后移动' : '拖动改变视角 · 双指缩放'
     el('ar-controls').hidden = el('tracking-status').hidden = !ar
     this.root.dataset.photoMode=String(ar && this.photoMode)
-    el<HTMLSelectElement>('quality').options[0].textContent=this.photoMode ? '极清 · 原始全量' : '自动 · 优先细节'
     el('ar-tool').hidden=el('ar-expand').hidden=this.photoMode
     el('natural-select').hidden=el('calibrate').hidden=!this.cardDiagnostic
     el('calibration-distance').closest('label')!.hidden=!this.cardDiagnostic
@@ -321,42 +332,46 @@ export class Studio {
 
   private resetPreview() { this.previewYaw = this.previewPitch = 0; this.zoom = 1 }
 
-  private get maximumPhotoDetail() {
-    return this.photoMode && (this.quality.selection === 'auto' || this.quality.selection === 'high')
-  }
-
+  // Every view is 极清: the original PLY with all Gaussians, no LOD, at the device pixel ratio up to 3x.
+  // LOD only returns while recovering from a lost WebGL context, so the page keeps rendering.
   private applyQuality() {
     const level = this.quality.current
-    const ar = this.state === 'ar'
-    const choice = this.quality.selection
-    const sharp=this.maximumPhotoDetail && !this.contextError
-    const useLod = this.contextError || (ar ? !sharp && choice !== 'high' : choice === 'low' || choice === 'medium')
-    const dpr = sharp ? 3 : !ar && !useLod ? 2.4 : level.dpr
-    this.view.setQuality(dpr, level.lod, level.renderScale, useLod, sharp)
+    const sharp = !this.contextError
+    const photoAr = this.state === 'ar' && this.photoMode
+    this.view.setQuality(photoAr ? AR_DPR : ULTRA_DPR, level.lod, level.renderScale, !sharp, sharp, photoAr ? AR_MIN_ALPHA : undefined)
     this.hands.rate = level.hands
     this.tracking.processingWidth = level.trackSize
     this.tracking.rate = level.trackHz
-    this.camera?.setResolution(sharp ? 'high' : level.name === 'low' ? 'low' : 'standard')
+    // Photo AR does not record; 720p halves the camera decode and frame copies against 1080p.
+    this.camera?.setResolution(this.state === 'ar' && this.photoMode ? 'standard' : 'high')
   }
 
   private frame = (now: number) => {
     if (this.state === 'closed') return
     this.frameId = requestAnimationFrame(this.frame)
     if (document.hidden) { this.lastFrame = 0; return }
+    const ar = this.state === 'ar'
+    if (ar && !this.cameraFrameDue(now)) return
     const dt = this.lastFrame ? Math.min(.10,(now-this.lastFrame)/1000) : 1/60
     this.lastFrame = now
-    const ar = this.state === 'ar'
 
     if (ar && this.camera.isStalled && el('camera-error').hidden) this.showCameraError('摄像头画面已暂停。轻点重试恢复。')
     if (ar) {
       this.tracking.update(this.video, now)
+      // Once the photo scene is placed no gesture changes anything; skip hand detection to save its cost.
+      const phase = this.transfer?.shot.phase
+      this.hands.paused = this.photoMode && (phase === 'launching' || phase === 'placed')
       this.hands.update(this.video, now)
       const state = this.tracking.getTrackingState()
       const pose = this.tracking.getCameraPose()
       const valid = !!pose && state !== 'LOST'
       if (pose) this.view.tracked(pose, this.tracking.calibration)
+      // Judge rendering against the rate the camera was asked for: the measured rate drops when rendering
+      // is slow, since frame callbacks are skipped, which would hide the slowdown.
+      this.view.frameBudgetMs = 1000 / Math.min(60, Math.max(15, this.camera.settings?.frameRate ?? 30))
       if (this.photoMode) {
-        this.transfer?.update(now,dt,this.video,valid ? this.tracking.getPhotoQuad() : undefined,this.tracking.calibration,this.hands.hand)
+        this.transfer?.update(now,dt,this.video,valid ? this.tracking.getPhotoQuad() : undefined,this.tracking.calibration,this.hands.hand,
+          this.tracking.worldUp(this.up))
         if (this.transfer?.photoLocked) this.tracking.holdPhotoAnchor()
       }
       else this.interaction.update(now,dt,valid,state === 'TRACKING' ? this.hands.hand : undefined,this.tracking.calibration)
@@ -378,14 +393,84 @@ export class Studio {
     try {
       this.view.draw()
       if (!this.contextError && this.needsGpuSample && this.view.firstRender && this.view.object.visible) this.sampleGpu()
-      if (ar) this.recorder.frame(now, this.video, this.canvas, this.view.width, this.view.height,this.camera.videoFrame)
     } catch (error) {
       if (!this.glError) this.log(String(error))
       this.glError = true
     }
-    if (this.quality.frame(now, ar ? this.hands.runtimeMs : 0, ar)) this.applyQuality()
-    if (ar && this.recorder.active && this.recorder.elapsed > TERMINATE_RECORDING_AFTER) void this.stopRecording()
+    // Frame statistics only; rendering stays at 极清.
+    this.quality.frame(now, ar ? this.hands.runtimeMs : 0, false, ar ? this.pacedFps : undefined)
     if (now - this.lastDisplay >= 250) this.refresh(now)
+    if (ar && this.photoMode && now - this.reportedAt > 5000) this.reportPerformance(now)
+  }
+
+  /**
+   * Pace AR drawing to the camera cadence without 33/50 ms VSync beat stalls:
+   * before the heavy splat scene appears, particles animate smoothly up to 60 fps;
+   * once visible, frames land cleanly on the camera interval with fresh IMU rotation
+   * even if the video callback is a millisecond late across a VSync boundary.
+   */
+  private cameraFrameDue(now: number) {
+    const elapsed = now - this.pacedAt
+    if (this.photoMode && !this.view.object.visible) {
+      if (elapsed < 14.5) return false
+      this.pacedVideoFrame = this.camera.videoFrame
+      this.pacedAt = now
+      return true
+    }
+    const frame = this.camera.videoFrame
+    const interval = 1000 / this.pacedFps
+    // Without frame callbacks draw at the requested camera rate; while the camera stalls keep drawing at 10 fps.
+    if (frame !== undefined && elapsed < 100) {
+      if (frame !== this.pacedVideoFrame) {
+        if (elapsed < interval * .72) return false
+      } else if (elapsed < interval - 2) {
+        return false
+      }
+    } else if (elapsed < 1000 / AR_FALLBACK_FPS - 2) {
+      return false
+    }
+    this.pacedVideoFrame = frame
+    this.pacedAt = now
+    return true
+  }
+
+  private get pacedFps() {
+    return Math.min(60, Math.max(15, this.camera.videoFrame !== undefined && this.camera.fps > 0 ? this.camera.fps : AR_FALLBACK_FPS))
+  }
+
+  /** Replace the loaded scene with another of its assets, keeping the current one visible until it is ready. */
+  private async swapAsset(kind: SceneAsset) {
+    const scene = this.scene
+    if (!scene || !this.view.mesh || this.view.current?.id !== scene.id) return
+    const target = sceneAsset(scene, kind).kind
+    // Leaving and re-entering AR quickly must not let the earlier full-size download land in AR.
+    if (this.view.asset?.kind === target) { this.view.cancelLoad(); return }
+    if (this.view.pendingAsset === target) return
+    try {
+      await this.view.load(scene, kind)
+      if (scene === this.scene) this.showAsset(this.view.asset)
+    } catch (error) {
+      this.log(`模型切换失败，继续使用已加载的版本。 ${String(error).slice(0,120)}`, false)
+    }
+  }
+
+  private resetAnchor() {
+    this.tracking.reset()
+    if (this.photoMode) this.transfer?.reset()
+    else this.interaction.reset()
+  }
+
+  /** Send AR frame statistics to the Mac every 5 seconds, so rendering can be tuned on real phones. */
+  private reportPerformance(now: number) {
+    this.reportedAt = now
+    const stats = this.quality.stats, transfer = this.transfer?.snapshot()
+    const report = { fps:+stats.fps.toFixed(1), p50:+stats.p50.toFixed(1), p95:+stats.p95.toFixed(1),
+      dropped:+stats.droppedRatio.toFixed(3), longTasks:stats.longTasks, cameraFps:+(this.camera.fps || 0).toFixed(1),
+      phase:transfer?.phase, resolution:transfer?.resolution, asset:this.view.asset?.kind, splats:this.view.activeSplats,
+      sorts:this.view.sortRequests, renderer:this.view.splatRenderer, webgpu:this.view.webGpuState, dpr:this.view.dpr,
+      scene:this.scene?.id, screen:[this.view.width, this.view.height], device:navigator.userAgent.slice(0, 160) }
+    void fetch('/api/performance', { method:'POST', headers:{ 'Content-Type':'application/json' }, body:JSON.stringify(report),
+      keepalive:true }).catch(() => { /* Reporting is best effort. */ })
   }
 
   private sampleGpu() {
@@ -438,7 +523,6 @@ export class Studio {
       const button = el<HTMLButtonElement>('ar-expand')
       button.textContent = this.interaction.isExpanded ? '收回' : '放置并展开'
       button.disabled = state === 'LOST' || state === 'RELOCALIZING' || interaction === 'COLLAPSING'
-      if (this.recorder.active) el('ar-record').title = `停止录制（${Math.floor(this.recorder.elapsed)} 秒）`
     }
     if (this.endurance && !this.endurance.finished) {
       const stats = this.quality.stats
@@ -517,13 +601,11 @@ export class Studio {
       rendering: { ...stats, longTasks: PerformanceObserver.supportedEntryTypes?.includes('longtask') ? stats.longTasks : 'unavailable',
         activeSplats: Number.isFinite(this.view.activeSplats) ? this.view.activeSplats : 0,
         sourceSplats: asset?.splats ?? 0, assetBytes: asset?.bytes ?? 0, asset: asset?.kind ?? 'unavailable',
-        lodEnabled: this.view.lodEnabled, depthSortRequests:this.view.sortRequests,
+        lodEnabled: this.view.lodEnabled, depthSortRequests:this.view.sortRequests, splatRenderer:this.view.splatRenderer, webgpu:this.view.webGpuState,
         firstFrame: this.view.firstRender, shaderError: this.glError, sampledNonTransparent: this.gpuSample,
         diameter: this.interaction.diameter, reveal: this.interaction.reveal, fieldStrength: this.view.effects.fieldStrength, position: this.interaction.position.toArray(),
         splatRotation: this.interaction.rotation.toArray(), contextLost: this.view.lost,
       },
-      record: { ...recordingCapability(), capturedFrames: this.recorder.capturedFrames, lastBytes: this.recorder.lastBytes,
-        lastMime: this.recorder.lastMime ?? 'unavailable', duration: this.recorder.lastSeconds ?? 0 },
       endurance: endurance ?? 'not-started',
       errors: this.errors,
     }
@@ -546,14 +628,12 @@ export class Studio {
     el('camera-retry').addEventListener('click', () => {
       this.camera.stop()
       el('camera-error').hidden = true
-      void this.camera.start().then(()=>this.syncPhotoAsset()).catch(error => this.showCameraError(CameraManager.error(error)))
+      void this.camera.start().catch(error => this.showCameraError(CameraManager.error(error)))
     })
     el('debug-toggle').addEventListener('click', () => { el('debug').hidden = !el('debug').hidden })
-    el('ar-reset').addEventListener('click', () => {
-      this.tracking.reset()
-      if (this.photoMode) this.transfer?.reset()
-      else this.interaction.reset()
-    })
+    el('ar-reset').addEventListener('click', () => this.resetAnchor())
+    // The system back gesture leaves photo AR, since its screen shows only the scene.
+    window.addEventListener('popstate', () => { if (this.state === 'ar' && this.photoMode) this.exit() })
     el('ar-expand').addEventListener('click', () => this.interaction.toggle())
     el('ar-tool').addEventListener('click', () => {
       this.touchTool = this.touchTool === 'rotate' ? 'move' : 'rotate'
@@ -561,29 +641,7 @@ export class Studio {
       button.textContent = this.touchTool === 'rotate' ? '移动' : '旋转'
       button.setAttribute('aria-pressed', String(this.touchTool === 'move'))
     })
-    el('ar-record').addEventListener('click', () => {
-      if (this.recorder.active) { void this.stopRecording(); return }
-      if (!this.video.videoWidth || this.video.readyState < 2) { toast('摄像头画面就绪后可开始录制。'); return }
-      try {
-        this.recorder.start(this.view.width < this.view.height,this.maximumPhotoDetail)
-        el('ar-record').setAttribute('aria-pressed','true')
-        el('ar-record').setAttribute('aria-label','停止录制')
-      } catch (error) { toast(String(error)) }
-    })
     el('debug-export').addEventListener('click', this.exportReport)
-    el('record-close').addEventListener('click', () => el<HTMLDialogElement>('record-dialog').close())
-    el<HTMLDialogElement>('record-dialog').addEventListener('close', () => {
-      const player = el<HTMLVideoElement>('record-preview')
-      player.pause()
-      player.removeAttribute('src')
-      if (this.currentUrl) URL.revokeObjectURL(this.currentUrl)
-      this.currentFile = this.currentUrl = undefined
-    })
-    el('record-share').addEventListener('click', () => {
-      const file = this.currentFile
-      if (file && navigator.share) void navigator.share({ files:[file], title:'Spatial Photo' })
-        .catch(error => { if (error.name !== 'AbortError') toast(String(error)) })
-    })
     for (const [id,min,max,apply] of [
       ['marker-size',2,100,(value: number) => {
         this.tracking.markerSize = value/100
@@ -640,25 +698,15 @@ export class Studio {
       el('natural-clear').hidden = true
       el('debug-message').textContent = '已切回 ArUco 定位卡。请确认黑色方框的实际边长。'
     })
-    el('use-original').addEventListener('click', () => {
-      if (this.scene) void this.load(this.scene,this.view.asset?.kind === 'original' ? 'detail' : 'original').catch(() => {})
-    })
     el('endurance').addEventListener('click', () => {
       if (this.state !== 'ar') { el('debug-message').textContent = '请先开启 AR。'; return }
       this.endurance = { start: performance.now(), frames: this.quality.stats.frameCount,
         losses: this.quality.stats.contextLosses, checksum: 0, steps: 0, minFps: Infinity, maxP95: 0, limited: 0 }
       el<HTMLButtonElement>('endurance').disabled = true
     })
-    el<HTMLSelectElement>('quality').addEventListener('change', event => {
-      this.quality.select((event.target as HTMLSelectElement).value as QualityChoice)
-      this.applyQuality()
-      this.showAsset(this.view.asset)
-      void this.syncPhotoAsset()
-    })
     document.addEventListener('visibilitychange', () => {
       if (!document.hidden) return
       this.finishEndurance('页面转入后台')
-      if (this.recorder.active) void this.stopRecording()
     })
     window.addEventListener('pagehide', () => this.finishEndurance('页面退出'))
     this.canvas.addEventListener('pointerdown', this.pointerDown)
@@ -687,6 +735,7 @@ export class Studio {
     this.activePointers.set(event.pointerId, point)
     if (this.activePointers.size === 1) {
       this.pointerTravel = 0
+      this.pointerStart = performance.now()
       if (this.state === 'ar' && !this.photoMode && this.touchTool === 'move' && this.tracking.getTrackingState() === 'TRACKING')
         this.interaction.beginTouch(point,performance.now())
     }
@@ -707,8 +756,13 @@ export class Studio {
       if (this.state === 'preview') this.zoom = cap(this.zoom*ratio,.7,1.95)
       else this.interaction.setScale(this.interaction.scale*ratio)
     } else if (this.state === 'preview') {
-      this.previewYaw = cap(this.previewYaw + 1.2*dx,-.155,.155)
-      this.previewPitch = cap(this.previewPitch - dy,-.095,.095)
+      if (hasRoomPreview(this.scene)) {
+        this.previewYaw = (this.previewYaw + 4*dx) % (2*Math.PI)
+        this.previewPitch = cap(this.previewPitch - 3*dy,-1.45,1.45)
+      } else {
+        this.previewYaw = cap(this.previewYaw + 1.2*dx,-.155,.155)
+        this.previewPitch = cap(this.previewPitch - dy,-.095,.095)
+      }
     } else if (this.touchTool === 'move') {
       this.interaction.moveTouch(point,performance.now())
     } else {
@@ -718,7 +772,10 @@ export class Studio {
   private pointerUp = (event: PointerEvent) => {
     if (!this.activePointers.delete(event.pointerId) || this.activePointers.size) return
     if (this.photoMode) {
-      if (this.pointerTravel < .026 && event.type !== 'pointercancel') this.transfer?.tap(this.point(event),performance.now())
+      if (this.pointerTravel >= .026 || event.type === 'pointercancel') return
+      // The photo AR screen has no controls: a long press finds the photo again, a tap stands in for the pinch.
+      if (performance.now() - this.pointerStart > LONG_PRESS_MS) this.resetAnchor()
+      else this.transfer?.tap(this.point(event),performance.now())
       return
     }
     if (this.state === 'ar' && this.tracking.getTrackingState() === 'TRACKING') {
@@ -728,27 +785,4 @@ export class Studio {
     }
   }
 
-  private async stopRecording() {
-    if (!this.recorder.active) return
-    try {
-      const file = await this.recorder.stop()
-      this.currentFile = file
-      if (this.currentUrl) URL.revokeObjectURL(this.currentUrl)
-      this.currentUrl = URL.createObjectURL(file)
-      const player = el<HTMLVideoElement>('record-preview')
-      player.src = this.currentUrl
-      const link = el<HTMLAnchorElement>('record-download')
-      link.href = this.currentUrl
-      link.download = file.name
-      el('record-share').hidden = !navigator.canShare?.({ files: [file] })
-      const dialog = el<HTMLDialogElement>('record-dialog')
-      if (!dialog.open) dialog.showModal()
-    } catch (error) {
-      this.log(String(error))
-    } finally {
-      el('ar-record').setAttribute('aria-pressed','false')
-      el('ar-record').setAttribute('aria-label','开始录制')
-      el('ar-record').title = '开始录制'
-    }
-  }
 }

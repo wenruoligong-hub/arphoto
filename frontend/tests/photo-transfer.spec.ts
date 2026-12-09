@@ -13,7 +13,7 @@ test('the optional display page shows the original without camera or AR controls
 })
 
 for (const useWorker of [true,false]) {
-test(`camera-only photo AR renders and records separately from an ordinary photo (${useWorker ? 'worker' : 'main'})`,async ({page},testInfo)=>{
+test(`camera-only photo AR renders over an ordinary photo without recording or hand matting (${useWorker ? 'worker' : 'main'})`,async ({page},testInfo)=>{
   test.skip(testInfo.project.name !== 'chrome-mac','The simulated canvas capture input is available in desktop Chrome.')
   if (useWorker) await page.setViewportSize({width:440,height:956})
   const photoSample=useWorker ? {x:438,y:170} : {x:390,y:135}
@@ -112,7 +112,9 @@ test(`camera-only photo AR renders and records separately from an ordinary photo
       return stream
     }})
   },{ useWorker })
-  await page.goto(`/#pair=${code}`)
+  // SPATIAL_WEBGPU=1 runs the same checks on the opt-in WebGPU renderer, SPATIAL_WEBGPU=gpu-sort with GPU sorting.
+  const webgpu=process.env.SPATIAL_WEBGPU
+  await page.goto(`/${webgpu ? webgpu === 'gpu-sort' ? '?webgpu=gpu-sort' : '?webgpu' : ''}#pair=${code}`)
   await expect(page.locator('#connection')).toHaveAttribute('data-link-state','online')
   const scene=(await (await page.request.get('/api/scenes')).json()).find((item:{demo:boolean})=>item.demo)
   expect(scene.metadata.roam_gaussians).toBeGreaterThan(1000)
@@ -131,7 +133,8 @@ test(`camera-only photo AR renders and records separately from an ordinary photo
   const tracking=(await diagnostics()).tracking
   expect(tracking.mode).toBe('Photo transfer')
   expect(tracking.execution).toBe(useWorker ? 'worker' : 'main')
-  expect(await page.evaluate(()=>(window as any).cameraConstraints.width.ideal)).toBe(1920)
+  // The camera is first requested before photo mode applies its 720p setting.
+  await expect.poll(()=>page.evaluate(()=>(window as any).cameraConstraints.width.ideal)).toBe(1280)
   expect(await page.evaluate(()=>(window as any).orientationRequests)).toBe(1)
   const rotate=(alpha: number, beta: number)=>page.evaluate(({alpha,beta})=>{
     window.dispatchEvent(new DeviceOrientationEvent('deviceorientation',{alpha,beta,gamma:0}))
@@ -147,7 +150,10 @@ test(`camera-only photo AR renders and records separately from an ordinary photo
   },point)
   const rawPhoto=()=>rawCamera(photoSample)
   const original=await rawPhoto()
-  await page.getByRole('button',{name:'开始录制'}).click()
+  await expect(page.getByRole('button',{name:'开始录制'})).toHaveCount(0)
+  // Photo AR shows only the camera and the scene: no title, status, hints, buttons or debug toggle.
+  for (const selector of ['.studio-head','.studio-status','#ar-controls','#tracking-status','#stage-message','#debug-toggle','#close-studio'])
+    await expect(page.locator(selector)).toBeHidden()
   const region=(await page.locator('#gl').boundingBox())!
   const scale=Math.max(region.width/960,region.height/540)
   const checkPhoto=()=>page.screenshot({clip:{
@@ -163,13 +169,33 @@ test(`camera-only photo AR renders and records separately from an ordinary photo
     expect((await diagnostics()).photoTransfer.photoLocked).toBe(true)
   }
   if (!useWorker) await removeSource()
+  // SPATIAL_CAPTURE_ANIMATION=1 saves frames of the smoke gather and the splat-in for visual review.
+  const capture=useWorker && process.env.SPATIAL_CAPTURE_ANIMATION === '1'
+  const frames=async (prefix: string, times: number[])=>{
+    const started=Date.now()
+    for (const time of times) {
+      await page.waitForTimeout(Math.max(0,time-(Date.now()-started)))
+      await page.screenshot({path:new URL(`logs/${prefix}-${time}.png`,root).pathname})
+    }
+  }
   if (useWorker) await page.evaluate(()=>{ (window as any).fingersPinched=true })
   else await page.mouse.click(region.width*.85,region.height*.35)
+  if (capture) await frames('anim-gather',[350,800,1250,1700])
   await expect.poll(async ()=>(await diagnostics()).photoTransfer?.phase).toBe('held')
   expect((await diagnostics()).photoTransfer.particles).toBe(19872)
   if (useWorker) {
     expect(await rawPhoto()).toEqual(original)
-    expect(await checkPhoto()).toEqual(displayedOriginal)
+    // The photo stays uncovered once its particles have left; before the pinch it carried a faint shimmer.
+    const average=(png: Buffer)=>page.evaluate(async bytes=>{
+      const img=new Image(); img.src='data:image/png;base64,'+bytes; await img.decode()
+      const ctx=document.createElement('canvas').getContext('2d')!; ctx.canvas.width=img.width; ctx.canvas.height=img.height
+      ctx.drawImage(img,0,0)
+      const data=ctx.getImageData(0,0,img.width,img.height).data, sum=[0,0,0]
+      for (let i=0;i<data.length;i+=4) for (let c=0;c<3;c++) sum[c]+=data[i+c]
+      return sum.map(value=>value/(data.length/4))
+    },png.toString('base64'))
+    const [held,before]=[await average(await checkPhoto()),await average(displayedOriginal)]
+    expect(held.reduce((sum,value,i)=>sum+Math.abs(value-before[i]),0)).toBeLessThan(30)
     await page.screenshot({path: new URL('logs/photo-transfer-held.png',root).pathname})
     await removeSource()
   }
@@ -183,18 +209,28 @@ test(`camera-only photo AR renders and records separately from an ordinary photo
   const roomBefore=await roomCorner()
   if (useWorker) await page.evaluate(()=>{ (window as any).fingersPinched=false })
   else await page.mouse.click(region.width*.73,region.height*.52)
+  if (capture) await frames('anim-splat',[400,1200,1900,2600,3300])
   await expect.poll(async ()=>(await diagnostics()).photoTransfer?.phase).toBe('placed')
   await expect.poll(async ()=>(await diagnostics()).rendering.asset,{timeout:60_000}).toBe('original')
-  await expect.poll(async ()=>(await diagnostics()).rendering.activeSplats,{timeout:30_000}).toBe(1179648)
+  await expect.poll(async ()=>(await diagnostics()).rendering.activeSplats,{timeout:30_000}).toBeGreaterThanOrEqual(1179648)
+  // Desktop Chrome has WebGPU; with it opted in, PlayCanvas draws the splats and Spark's sorter is idle.
+  const gpuSort=!!webgpu
+  await expect.poll(async ()=>(await diagnostics()).rendering.splatRenderer,{timeout:30_000})
+    .toBe(!webgpu ? 'webgl' : webgpu === 'gpu-sort' ? 'webgpu-gpu-sort' : 'webgpu-cpu-sort')
   if (useWorker) {
     await page.evaluate(()=>{ (window as any).removeHand=true })
-    await expect.poll(async ()=>(await diagnostics()).photoTransfer.visibleHands).toBe(0)
+    await expect.poll(async ()=>(await diagnostics()).hand.handedness).toBe('unavailable')
   }
   const data=await diagnostics()
   await expect.poll(async ()=>(await diagnostics()).photoTransfer.roamSupport.ready).toBe(true)
-  expect(data.photoTransfer.roamSupport.active).toBe(false)
+  // The support layer is drawn from placement, under the scene, so stepping in does not stall on its first draw.
+  expect((await diagnostics()).photoTransfer.roamSupport.active).toBe(true)
   expect(data.rendering.shaderError).toBe(false)
   expect(data.rendering.lodEnabled).toBe(false)
+  expect((await diagnostics()).photoTransfer.solid).toBe(true)
+  // The governor picks a resolution level for this machine; moving is never sharper than holding still.
+  expect(data.photoTransfer.resolution.still).toBeGreaterThanOrEqual(.5)
+  expect(data.photoTransfer.resolution.moving).toBeLessThanOrEqual(data.photoTransfer.resolution.still)
   const anchor=data.photoTransfer.position
   expect(anchor).toHaveLength(3)
   const sceneOpened=await clip(.25,.48)
@@ -223,8 +259,13 @@ test(`camera-only photo AR renders and records separately from an ordinary photo
     await page.screenshot({path: new URL('logs/photo-roam-placed.png',root).pathname})
     await rotate(22,78)
     await expect.poll(async ()=>(await diagnostics()).tracking.quaternion).not.toEqual(data.tracking.quaternion)
-    await expect.poll(async ()=>(await diagnostics()).rendering.depthSortRequests).toBeGreaterThan(data.rendering.depthSortRequests)
+    if (!gpuSort) await expect.poll(async ()=>(await diagnostics()).rendering.depthSortRequests).toBeGreaterThan(data.rendering.depthSortRequests)
     expect(await clip(.25,.48)).not.toEqual(sceneOpened)
+    expect((await diagnostics()).photoTransfer.position).toEqual(anchor)
+    // A large turn is followed in full: the scene stays fixed in the room instead of turning with the phone.
+    await rotate(135,82)
+    await expect.poll(async ()=>(await diagnostics()).photoTransfer.viewLock.angle).toBeGreaterThan(1.9)
+    expect((await diagnostics()).photoTransfer.viewLock.clamped).toBe(false)
     expect((await diagnostics()).photoTransfer.position).toEqual(anchor)
     await rotate(15,82)
   }
@@ -234,12 +275,15 @@ test(`camera-only photo AR renders and records separately from an ordinary photo
   const sortsBeforeMove=(await diagnostics()).rendering.depthSortRequests
   await page.evaluate(()=>{ (window as any).moveAt=performance.now() })
   await expect.poll(async ()=>Math.hypot(...(await diagnostics()).photoTransfer.cameraOffset)).toBeGreaterThan(.095)
+  // Approaching the wall walks the rendered camera into the scene.
+  await expect.poll(async ()=>(await diagnostics()).photoTransfer.viewLock.progress).toBeGreaterThan(.05)
   expect((await diagnostics()).photoTransfer.position).toEqual(anchor)
   await expect.poll(async ()=>(await diagnostics()).photoTransfer.roamSupport.active).toBe(true)
   await expect.poll(async ()=>(await diagnostics()).rendering.activeSplats).toBe(1179648+scene.metadata.roam_gaussians)
-  expect((await diagnostics()).rendering.depthSortRequests).toBeLessThanOrEqual(sortsBeforeMove+1)
+  if (!gpuSort) expect((await diagnostics()).rendering.depthSortRequests).toBeLessThanOrEqual(sortsBeforeMove+1)
   await page.waitForFunction(()=>performance.now()-(window as any).moveAt>1450)
   expect(await clip(.25,.48)).not.toEqual(sceneOpened)
+  // Full resolution returns once the view holds still.
   const palm={x:480,y:245}
   const cameraPoint=(point: {x:number;y:number})=>({
     x:region.x+(region.width-960*scale)/2+point.x*scale,
@@ -259,58 +303,37 @@ test(`camera-only photo AR renders and records separately from an ordinary photo
       },png.toString('base64'))
     }
     const unobstructed=await rawCamera(palm)
+    expect(await compositePixel(palm)).not.toEqual(unobstructed)
     await page.evaluate(()=>{ (window as any).foregroundHand=true })
-    await expect.poll(async ()=>(await diagnostics()).photoTransfer.visibleHands).toBe(1)
     await expect.poll(()=>rawCamera(palm)).not.toEqual(unobstructed)
-    await expect.poll(()=>compositePixel(palm)).toEqual(await rawCamera(palm))
-    const besideHand={x:551,y:241}
-    expect(await compositePixel(besideHand)).not.toEqual(await rawCamera(besideHand))
-    await page.screenshot({path: new URL('logs/photo-transfer-hand-overlay.png',root).pathname})
+    // Once placed, hand detection pauses and the scene is drawn over the filmed hand, without matting.
+    await page.waitForTimeout(600)
+    expect((await diagnostics()).hand.handedness).toBe('unavailable')
+    const near=(a: number[], b: number[])=>a.slice(0,3).reduce((sum,value,i)=>sum+Math.abs(value-b[i]),0)<36
+    expect(near(await compositePixel(palm),await rawCamera(palm))).toBe(false)
     await page.evaluate(()=>{
       ;(window as any).foregroundHand=false
       ;(window as any).removeHand=true
     })
-    await expect.poll(async ()=>(await diagnostics()).photoTransfer.visibleHands).toBe(0)
-    expect(await compositePixel(palm)).not.toEqual(await rawCamera(palm))
-    await page.evaluate(()=>{ (window as any).foregroundHand=true })
-    await expect.poll(async ()=>(await diagnostics()).photoTransfer.visibleHands).toBe(1)
-    const frames=(await diagnostics()).record.capturedFrames
-    await expect.poll(async ()=>(await diagnostics()).record.capturedFrames).toBeGreaterThan(frames+14)
   }
-  await page.getByRole('button',{name:'停止录制'}).click()
-  await expect(page.getByRole('heading',{name:'录制完成'})).toBeVisible()
-  if (useWorker) {
-    const color=await page.locator('#record-preview').evaluate(async (node,{point,width,height})=>{
-      const video=node as HTMLVideoElement
-      if (video.readyState<1) await new Promise<void>(resolve=>video.addEventListener('loadedmetadata',()=>resolve(),{once:true}))
-      const scale=Math.max(video.videoWidth/width,video.videoHeight/height)
-      const x=Math.round((video.videoWidth-width*scale)/2+point.x*scale)
-      const y=Math.round((video.videoHeight-height*scale)/2+point.y*scale)
-      const seeked=new Promise<void>(resolve=>video.addEventListener('seeked',()=>resolve(),{once:true}))
-      video.currentTime=video.duration-.2
-      await seeked
-      const ctx=document.createElement('canvas').getContext('2d')!
-      ctx.drawImage(video,x,y,1,1,0,0,1,1)
-      return Array.from(ctx.getImageData(0,0,1,1).data).slice(0,3)
-    },{point:cameraPoint(palm),width:region.width,height:region.height})
-    const sourceColor=await rawCamera(palm)
-    expect(color.reduce((difference,value,i)=>difference+Math.abs(value-sourceColor[i]),0)).toBeLessThan(28)
-    expect(await page.locator('#record-preview').evaluate(video=>[
-      (video as HTMLVideoElement).videoWidth,(video as HTMLVideoElement).videoHeight,
-    ])).toEqual([1080,1920])
-  }
-  const [download]=await Promise.all([
-    page.waitForEvent('download'), page.getByRole('link',{name:'下载',exact:true}).click(),
-  ])
-  const ext=download.suggestedFilename().split('.').at(-1)
-  if (useWorker) await download.saveAs(new URL(`logs/photo-transfer-record.${ext}`,root).pathname)
-  expect((await diagnostics()).record.lastBytes).toBeGreaterThan(10000)
-  await page.getByRole('button',{name:'关闭',exact:true}).click()
-  await page.getByRole('button',{name:'重置锚点'}).click()
+  // A long press finds the photo again.
+  const middle=(await page.locator('#gl').boundingBox())!
+  await page.mouse.move(middle.x+middle.width*.5,middle.y+middle.height*.6)
+  await page.mouse.down()
+  await page.waitForTimeout(800)
+  await page.mouse.up()
   await expect.poll(async ()=>(await diagnostics()).photoTransfer?.phase).toBe('ready')
   expect((await diagnostics()).photoTransfer.roamSupport.active).toBe(false)
+  if (useWorker) {
+    // After the reset the pinch is possible again, so hand detection resumes.
+    await page.evaluate(()=>{ (window as any).removeHand=false })
+    await expect.poll(async ()=>(await diagnostics()).hand.handedness).toBe('Right')
+  }
   await expect(page.locator('#tracking-status')).toHaveText('寻找展示照片')
   await page.evaluate(()=>{ (window as any).sourcePhotoHidden=false })
   await expect(page.locator('#tracking-status')).toHaveText('照片已识别')
+  // The system back gesture leaves AR for the 3D preview.
+  await page.goBack()
+  await expect(page.getByRole('button',{name:'开启 AR',exact:true})).toBeVisible()
 })
 }

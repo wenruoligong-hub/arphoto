@@ -31,6 +31,29 @@ export function projection(k: Intrinsics, crop: Cover, target = new Matrix4(), n
   )
 }
 
+/** Project a one-time landing ray into the tracked room and align its vertical to gravity. */
+export function photoPlacement(point: Point, k: Intrinsics, crop: Cover, depth: number,
+                               camera: Vector3, orientation: Quaternion, gravityUp?: Vector3) {
+  const u = (point.x*crop.width-crop.x)/crop.scale
+  const v = (point.y*crop.height-crop.y)/crop.scale
+  const ray = new Vector3((u-k.cx)*depth/k.fx,(k.cy-v)*depth/k.fy,-depth).applyQuaternion(orientation)
+  const position = camera.clone().add(ray)
+  const forward = ray.normalize()
+  const cameraUp = new Vector3(0,1,0).applyQuaternion(orientation)
+  const roomUp = gravityUp && gravityUp.lengthSq() > .5 ? gravityUp.clone().normalize() : undefined
+  const up = roomUp ?? cameraUp
+  const horizontal = forward.clone().addScaledVector(up,-forward.dot(up))
+  if (roomUp && horizontal.lengthSq() > .10) {
+    // Keep the perspective close to the landing ray while easing the tilt toward the room.
+    horizontal.normalize()
+    const angle = forward.angleTo(horizontal)
+    if (angle > .001) forward.lerp(horizontal,Math.min(.35,(4*Math.PI/180)/angle)).normalize()
+  }
+  const sceneUp = up.clone().addScaledVector(forward,-up.dot(forward))
+  const basis = new Matrix4().lookAt(new Vector3(),forward,sceneUp.lengthSq() > .04 ? sceneUp.normalize() : cameraUp)
+  return { position, orientation:new Quaternion().setFromRotationMatrix(basis) }
+}
+
 export type Pose = { position: Vector3; orientation: Quaternion; error: number }
 const zFlip = new Matrix4().makeScale(1, 1, -1)
 const localCorners = [[-1, 1], [1, 1], [1, -1], [-1, -1]]

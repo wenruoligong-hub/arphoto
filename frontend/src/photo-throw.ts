@@ -3,8 +3,12 @@ import type { Gesture } from './gestures'
 
 export type ThrowHand = { time: number; point: Point; gesture: Gesture; identity: string }
 export type ThrowPhase = 'ready' | 'gathering' | 'held' | 'launching' | 'placed'
-export const GATHER_MS = 560
-export const LAUNCH_MS = 1320
+// The photo dissolves and drifts into the pinch like smoke, then the scene splats in grain by grain.
+export const GATHER_MS = 1800
+export const LAUNCH_MS = 3400
+// How long the gather survives without a hand reading, and how near a reading must be to count as the same hand.
+export const HAND_LOST_MS = 1200
+const SAME_HAND_DISTANCE = .18
 
 export class PhotoThrow {
   phase: ThrowPhase = 'ready'
@@ -51,13 +55,15 @@ export class PhotoThrow {
         this.grab(hand.point,now,hand.identity)
       return
     }
-    if (hand && !this.touch && !this.released && hand.identity === this.identity && hand.time > this.lastTime) {
+    // MediaPipe's left/right label often flips on the rear camera, so a reading near the pinch is the same hand.
+    const same = hand && (hand.identity === this.identity || Math.hypot(hand.point.x-this.tip.x, hand.point.y-this.tip.y) < SAME_HAND_DISTANCE)
+    if (hand && same && !this.touch && !this.released && hand.time > this.lastTime) {
       this.tip={...hand.point}
       this.lastHand=now
       this.lastTime=hand.time
       this.released=hand.gesture === 'RELEASE'
     }
-    if (!this.touch && !this.released && now-this.lastHand > 680) { this.reset(); return }
+    if (!this.touch && !this.released && now-this.lastHand > HAND_LOST_MS) { this.reset(); return }
     if (this.phase === 'gathering' && this.progress(now) === 1) this.phase='held'
     if (this.released && this.phase === 'held') this.launch(now)
   }

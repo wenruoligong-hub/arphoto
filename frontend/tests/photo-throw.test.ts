@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { photoHomography, type Quad } from '../src/photo-geometry'
-import { GATHER_MS, LAUNCH_MS, PhotoThrow, type ThrowHand } from '../src/photo-throw'
+import { GATHER_MS, HAND_LOST_MS, LAUNCH_MS, PhotoThrow, type ThrowHand } from '../src/photo-throw'
 
 const hand=(time: number,x: number,y: number,gesture: ThrowHand['gesture'],identity='Right') =>
   ({time,point:{x,y},gesture,identity})
@@ -40,7 +40,9 @@ describe('two-phone photographs',()=>{
   it('resets a lost hand before throwing',()=>{
     const shot=new PhotoThrow()
     shot.update(100,true,hand(100,.61,.44,'PINCH'))
-    shot.update(1000,true)
+    shot.update(100+HAND_LOST_MS-50,true)
+    expect(shot.phase).toBe('gathering')
+    shot.update(100+HAND_LOST_MS+50,true)
     expect(shot.phase).toBe('ready')
   })
 
@@ -73,9 +75,10 @@ it('derives the pinch and release from stationary hand landmarks',async ()=>{
     shot.update(time,true,{time,point:hand.pinch,gesture:hand.gesture,identity:hand.handedness})
   }
   sample(100,.61,false)
-  for (let t=150;t<=1000;t+=50) sample(t,.61,true)
+  const held=250+GATHER_MS
+  for (let t=150;t<=held;t+=50) sample(t,.61,true)
   expect(shot.phase).toBe('held')
-  for (let t=1050;t<=1200;t+=50) sample(t,.61,false)
+  for (let t=held+50;t<=held+200;t+=50) sample(t,.61,false)
   expect(estimator.pinch.held).toBe(false)
   expect(shot.phase).toBe('launching')
 })

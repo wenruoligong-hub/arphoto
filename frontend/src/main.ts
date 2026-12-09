@@ -1,8 +1,8 @@
 import './style.css'
-import { api, ApiError, pair, savedScene, sceneAsset, upload, type Job, type Scene } from './api'
+import { api, ApiError, pair, savedScene, sceneAsset, upload, type Engine, type Generation, type Job, type Projection, type Scene } from './api'
 import { InteractionStateMachine } from './state-machine'
 import type { Studio } from './studio'
-import { capacity, el, jsonDownload, megabytes, number, paintIcons, recordingCapability, seconds, toast } from './ui'
+import { capacity, el, jsonDownload, megabytes, number, paintIcons, seconds, toast } from './ui'
 
 const page = location.pathname === '/marker' ? 'marker' : location.pathname === '/diagnostics' ? 'diagnostics' : location.pathname === '/display' ? 'display' : 'home'
 const cardDiagnostic = page === 'diagnostics' && new URLSearchParams(location.search).get('anchor') === 'card'
@@ -33,6 +33,58 @@ const input = el<HTMLInputElement>('photo-input')
 const dropzone = el('dropzone')
 const library = el('library')
 
+const engineSelect = el<HTMLSelectElement>('engine')
+const projectionSelect = el<HTMLSelectElement>('projection')
+const profileSelect = el<HTMLSelectElement>('profile')
+const budgetSelect = el<HTMLSelectElement>('point-budget')
+const fovSelect = el<HTMLSelectElement>('generation-fov')
+const remoteConsent = el<HTMLInputElement>('remote-consent')
+const projectionLabels: Record<Projection, string> = {
+  perspective: '普通透视', wide: '广角', panorama: '360° 全景（2:1）',
+}
+let engines: Engine[] = []
+
+function updateGeneration() {
+  const engine = engines.find(item => item.id === engineSelect.value)
+  const projections: Projection[] = engine?.projections ?? ['perspective']
+  const previous = projectionSelect.value as Projection
+  projectionSelect.replaceChildren(...projections.map(id => new Option(projectionLabels[id], id)))
+  if (projections.includes(previous)) projectionSelect.value = previous
+  el('projection-label').hidden = projections.length < 2
+  el('profile-label').hidden = engineSelect.value !== 'sharp'
+  // Marble and multi-view estimate the camera themselves; the server rejects an angle for them.
+  el('fov-label').hidden = engineSelect.value === 'marble' || engineSelect.value === 'multiview' || projectionSelect.value === 'panorama'
+  el('remote-consent-label').hidden = !engine?.remote
+  el('generation-info').textContent = engine?.remote
+    ? `Mac 会把所选照片发送至 ${engine.label} 推理服务。`
+    : '照片上传到已配对的 Mac，由 Apple SHARP 在本机重建。'
+}
+
+engineSelect.addEventListener('change', () => {
+  remoteConsent.checked = false
+  updateGeneration()
+})
+projectionSelect.addEventListener('change', updateGeneration)
+profileSelect.addEventListener('change', () => {
+  if (profileSelect.value === 'patch' && Number(budgetSelect.value) <= 1_000_000) budgetSelect.value = '2000000'
+})
+budgetSelect.addEventListener('change', () => {
+  if (profileSelect.value === 'patch' && !budgetSelect.value) budgetSelect.value = '2000000'
+})
+
+function showEngines(options: Engine[]) {
+  engines = options
+  const previous = engineSelect.value
+  engineSelect.replaceChildren(...engines.map(item => {
+    const choice = new Option(item.available ? item.label : `${item.label} · ${item.reason ?? '不可用'}`, item.id)
+    choice.disabled = !item.available
+    return choice
+  }))
+  const preferred = engines.find(item => item.id === previous && item.available)
+  engineSelect.value = preferred?.id ?? 'sharp'
+  updateGeneration()
+}
+
 function connectionState(value: 'online'|'needs-pair'|'offline', title: string) {
   connection.dataset.linkState = value
   el('connection-text').textContent = title
@@ -52,8 +104,9 @@ async function connect(code?: string) {
       await pair(code)
       if (pairDialog.open) pairDialog.close()
     }
-    const info = await api<{ max_upload_bytes: number }>('capabilities')
+    const info = await api<{ max_upload_bytes: number; engines: Engine[] }>('capabilities')
     maxBytes = info.max_upload_bytes
+    if (info.engines?.length) showEngines(info.engines)
     el('upload-formats').textContent = `JPG · PNG · WebP · HEIC/HEIF　/　最多 ${Math.round(maxBytes/1024/1024)} MB`
     paired = true
     connectionState('online','已连接 Mac')
@@ -135,7 +188,9 @@ function renderLibrary() {
     title.textContent = scene.title
     const info = document.createElement('small')
     const asset = sceneAsset(scene, 'detail')
-    info.textContent = `${lastScene === scene.id ? '上次打开 · ' : ''}${asset.label} · ${megabytes(asset.bytes)}`
+    const engine = scene.generation?.engine
+    const model = engines.find(model => model.id === engine)?.label ?? (engine === 'multiview' ? '多视角场景' : 'Apple SHARP')
+    info.textContent = `${lastScene === scene.id ? '上次打开 · ' : ''}${model} · ${asset.label} · ${megabytes(asset.bytes)}`
     content.append(title,info)
     button.append(img,content)
     button.addEventListener('click', () => { void open(scene) })
@@ -154,7 +209,6 @@ const jobLabel: Record<string, string> = {
   cancelled: '任务已取消',
   failed: '重建未完成',
 }
-
 function showJob(job: Job) {
   const running = !['completed','failed','cancelled'].includes(job.stage)
   el('generation').hidden = false
@@ -165,7 +219,11 @@ function showJob(job: Job) {
   let info = ''
   if (resultScene && job.id === resultScene.id && job.stage === 'completed') {
     const asset = sceneAsset(resultScene, 'detail')
-    info = `${job.cached ? '命中缓存 · ' : ''}${asset.label} · ${megabytes(asset.bytes)} · ${seconds(resultScene.metadata.total_seconds)} · ${number.format(asset.splats)} 高斯`
+    const { effective_gaussians, target_gaussians, gaussians, total_seconds } = resultScene.metadata
+    const counts = effective_gaussians === undefined ? `${number.format(asset.splats)} 高斯`
+      : `${number.format(effective_gaussians)} 有效 / ${number.format(gaussians)} 输出高斯`
+    const target = target_gaussians ? ` · 上限 ${number.format(target_gaussians)}` : ''
+    info = `${job.cached ? '命中缓存 · ' : ''}${asset.label} · ${megabytes(asset.bytes)} · ${seconds(total_seconds)} · ${counts}${target}`
   }
   el('job-stage').textContent = [jobLabel[job.stage] || job.stage, job.error || info || job.device?.toUpperCase()].filter(Boolean).join(' · ')
 }
@@ -201,7 +259,18 @@ async function watchJob(id: string, captured: number, immediate?: Job) {
 
 async function choose(file: File) {
   if (!paired) { showPair(); return }
-  if (file.size > maxBytes) { toast(`照片超过 ${Math.round(maxBytes/1024/1024)} MB。`); return }
+  const engine = engines.find(item => item.id === engineSelect.value)
+  if (file.size > maxBytes) { toast(`每张照片最多 ${Math.round(maxBytes/1024/1024)} MB。`); return }
+  if (engine && !engine.available) { toast(engine.reason ?? '此模型尚不可用。'); return }
+  if (engine?.remote && !remoteConsent.checked) { toast('请先确认远程推理授权。'); return }
+  const generation: Generation = {
+    engine: engine?.id ?? 'sharp', projection: (projectionSelect.value || 'perspective') as Projection,
+    profile: engineSelect.value === 'sharp' && profileSelect.value === 'patch' ? 'patch' : 'native',
+    budget: budgetSelect.value ? Number(budgetSelect.value) : undefined,
+    fov: !el('fov-label').hidden && fovSelect.value ? Number(fovSelect.value) : undefined,
+    remote_consent: !!engine?.remote && remoteConsent.checked,
+  }
+  if (engine?.remote) remoteConsent.checked = false
   const version = ++selection
   clearTimeout(refreshTimer)
   uploading?.abort()
@@ -229,7 +298,7 @@ async function choose(file: File) {
       if (percent !== undefined) progress.value = percent
       stage.textContent = percent === undefined ? '正在上传照片' :
         percent >= 100 ? '上传完成，正在校验照片' : `正在上传照片 · ${percent}%`
-    }, uploading.signal)
+    }, uploading.signal, generation)
     if (version !== selection) return
     activeJob = job
     states.to('GENERATING')
@@ -280,7 +349,7 @@ function report() {
   const active = studio && !el('studio').hidden
   return {
     generatedAt: new Date().toISOString(), page, device: capacity(),
-    recordCapability: recordingCapability(), server: serverReport,
+    server: serverReport,
     ...(active ? studio?.snapshot() : cachedReport),
     localInteractionHistory: states.history,
   }
@@ -300,7 +369,7 @@ function renderDiagnostics() {
     camera?: { active: boolean; last: string }; webgl?: string;
     rendering?: { firstFrame: boolean; shaderError: boolean; sampledNonTransparent: boolean };
     hand?: { status: string; maxLandmarks: number }; tracking?: { frames: number };
-    endurance?: { elapsed?: number; interrupted?: string }; record?: { lastBytes: number }
+    endurance?: { elapsed?: number; interrupted?: string }
   }
   const checks = [
     ['安全上下文', current.device.secure ? 'HTTPS 已就绪' : '需要受信任的 HTTPS'],
@@ -313,7 +382,6 @@ function renderDiagnostics() {
     ['高斯渲染', current.rendering?.sampledNonTransparent ? '已检测渲染像素' : current.rendering?.firstFrame ? '已提交绘制' : '等待载入场景'],
     ['粒子 Shader', current.rendering?.shaderError ? '检测到编译异常' : current.rendering?.firstFrame ? '已绘制高斯修改器' : '等待绘制'],
     ['10 分钟稳定性', current.endurance?.interrupted || (current.endurance?.elapsed ? `${current.endurance.elapsed} 秒` : '待测试')],
-    ['合成录制', current.record?.lastBytes ? megabytes(current.record.lastBytes) : current.recordCapability.mime],
   ]
   const list = el('diag-checks')
   const signature = JSON.stringify(checks)
@@ -352,7 +420,9 @@ dropzone.addEventListener('dragleave', () => dropzone.classList.remove('dragging
 dropzone.addEventListener('drop', event => {
   event.preventDefault()
   dropzone.classList.remove('dragging')
-  const file = event.dataTransfer?.files[0]
+  const files = event.dataTransfer?.files
+  if (files && files.length > 1) { toast('请一次拖入一张照片。'); return }
+  const file = files?.[0]
   if (file) void choose(file)
 })
 input.addEventListener('change', () => {

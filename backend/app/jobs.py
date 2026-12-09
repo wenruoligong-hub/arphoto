@@ -10,7 +10,8 @@ import sqlite3
 import sys
 from uuid import uuid4
 
-from .config import ASSET_TYPES, PIPELINE_VERSION, ROOT, data_root
+from .config import ASSET_TYPES, ROOT, data_root
+from .engines import Generation
 
 TERMINAL = {"completed", "failed", "cancelled", "deleted"}
 ACTIVE = ("preprocessing", "loading", "inference", "exporting", "optimizing")
@@ -19,6 +20,14 @@ STAGES = {"queued", *ACTIVE, *TERMINAL}
 
 def now():
     return datetime.now(timezone.utc).isoformat()
+
+
+def remove_upload(path: Path):
+    """Clean up single-photo uploads and directories left by older jobs."""
+    if path.is_dir() and not path.is_symlink():
+        shutil.rmtree(path, ignore_errors=True)
+    else:
+        path.unlink(missing_ok=True)
 
 
 class JobStore:
@@ -40,6 +49,9 @@ class JobStore:
                   demo INTEGER NOT NULL, device TEXT, error TEXT
                 )
             """)
+            db.execute("BEGIN IMMEDIATE")
+            if "generation" not in {column["name"] for column in db.execute("PRAGMA table_info(jobs)")}:
+                db.execute("ALTER TABLE jobs ADD COLUMN generation TEXT NOT NULL DEFAULT '{}'")
             db.execute("CREATE INDEX IF NOT EXISTS content_idx ON jobs (content_key, stage)")
         self.wake = asyncio.Event()
         self.child = None
@@ -55,8 +67,11 @@ class JobStore:
         finally:
             db.close()
 
-    def submit(self, path: Path, digest: str, title: str, demo=False):
-        content_key = f"{digest}:{PIPELINE_VERSION}:{os.environ.get('SPATIAL_DEVICE', 'auto')}"
+    def submit(self, path: Path, digest: str, title: str, demo=False, generation=None):
+        generation = generation or Generation()
+        content_key = f"{digest}:{generation.pipeline}:{os.environ.get('SPATIAL_DEVICE', 'auto')}"
+        if not generation.legacy:
+            content_key += ":" + generation.model_dump_json(exclude={"remote_consent"})
         with self.connect() as db:
             db.execute("BEGIN IMMEDIATE")
             cached = db.execute("""
@@ -78,12 +93,13 @@ class JobStore:
             try:
                 time = now()
                 db.execute(
-                    "INSERT INTO jobs VALUES (?,?,?,?,?,?,?,NULL,NULL)",
-                    (job_id, content_key, title, "queued", time, time, int(demo)),
+                    """INSERT INTO jobs (id,content_key,title,stage,created,updated,demo,generation)
+                       VALUES (?,?,?,?,?,?,?,?)""",
+                    (job_id, content_key, title, "queued", time, time, int(demo), generation.model_dump_json()),
                 )
                 db.commit()
             except Exception:
-                target.unlink(missing_ok=True)
+                remove_upload(target)
                 raise
         self.wake.set()
         return self.get(job_id), False
@@ -99,6 +115,12 @@ class JobStore:
         if row:
             result = {key: row[key] for key in ("id", "title", "stage", "created", "updated", "device", "error")}
             result["demo"] = bool(row["demo"])
+            generation = json.loads(row["generation"])
+            if generation.get("engine") == "multiview":
+                generation.pop("remote_consent", None)
+                result["generation"] = generation
+            else:
+                result["generation"] = Generation.model_validate(generation).model_dump(exclude={"remote_consent"})
             return result
         return None
 
@@ -133,7 +155,7 @@ class JobStore:
                 with suppress(ProcessLookupError):
                     self.child.terminate()
             elif self.current_id != job_id:
-                (self.uploads / job_id).unlink(missing_ok=True)
+                remove_upload(self.uploads / job_id)
         return changed
 
     def delete(self, job_id):
@@ -144,7 +166,7 @@ class JobStore:
             """, (now(), job_id)).rowcount
         if changed:
             shutil.rmtree(self.outputs / job_id, ignore_errors=True)
-            (self.uploads / job_id).unlink(missing_ok=True)
+            remove_upload(self.uploads / job_id)
             (self.logs / f"{job_id}.log").unlink(missing_ok=True)
         return bool(changed)
 
@@ -172,15 +194,21 @@ class JobStore:
         try:
             if not (self.get(job_id) or {}).get("stage") == "preprocessing":
                 return
+            with self.connect() as db:
+                options = db.execute("SELECT generation FROM jobs WHERE id=?", (job_id,)).fetchone()["generation"]
+            if json.loads(options).get("engine") == "multiview":
+                self.update(job_id, "failed", error="此版本只接受单张照片，请重新选择照片。")
+                return
             self.child = await asyncio.create_subprocess_exec(
                 sys.executable, "-u", "-m", "backend.app.reconstruct", str(source), str(partial),
-                "--device", os.environ.get("SPATIAL_DEVICE", "auto"),
+                "--device", os.environ.get("SPATIAL_DEVICE", "auto"), "--generation", options,
                 stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT, cwd=ROOT,
                 env={**os.environ, "SPATIAL_DATA": str(self.root), "PYTORCH_ENABLE_MPS_FALLBACK": "1"},
             )
             if (self.get(job_id) or {}).get("stage") == "cancelled":
                 with suppress(ProcessLookupError):
                     self.child.terminate()
+            public_error = None
             with (self.logs / f"{job_id}.log").open("wb") as log:
                 async with asyncio.timeout(900):
                     async for line in self.child.stdout:
@@ -190,13 +218,15 @@ class JobStore:
                             event = json.loads(line[8:])
                             if event["stage"] in ACTIVE:
                                 self.update(job_id, event["stage"], event.get("device"))
+                            elif event["stage"] == "failed":
+                                public_error = event.get("error")
                     code = await self.child.wait()
             if code == 0 and all((partial / name).is_file() for name in ASSET_TYPES):
                 partial.replace(output)
                 if not self.update(job_id, "completed"):
                     shutil.rmtree(output, ignore_errors=True)
             elif (self.get(job_id) or {}).get("stage") != "cancelled":
-                self.update(job_id, "failed", error="重建没有完成。可重新上传，或在 Mac 查看该任务日志。")
+                self.update(job_id, "failed", error=public_error or "重建没有完成。可重新上传，或在 Mac 查看该任务日志。")
         finally:
             if self.child and self.child.returncode is None:
                 with suppress(ProcessLookupError):
@@ -205,7 +235,7 @@ class JobStore:
             self.child = self.current_id = None
             shutil.rmtree(partial, ignore_errors=True)
             # Only the stripped, normalized photo survives successful processing.
-            source.unlink(missing_ok=True)
+            remove_upload(source)
 
     @contextmanager
     def service_lock(self):
@@ -220,7 +250,7 @@ class JobStore:
                 shutil.rmtree(partial, ignore_errors=True)
             with self.connect() as db:
                 for row in db.execute("SELECT id FROM jobs WHERE stage IN ('failed','cancelled','deleted','completed')"):
-                    (self.uploads / row["id"]).unlink(missing_ok=True)
+                    remove_upload(self.uploads / row["id"])
             yield
 
 

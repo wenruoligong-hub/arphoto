@@ -24,7 +24,11 @@ type MarkerFrame = {
 }
 
 export class OrientationAssist {
+  /** Seconds. deviceorientation arrives unsynchronised with rendering and leads the delayed camera video. */
+  smoothing = .035
+  private sensor?: Quaternion
   private current?: Quaternion
+  private smoothedAt = 0
   private reference?: Quaternion
   private readonly euler = new Euler()
   private readonly backward = new Quaternion(-Math.SQRT1_2, 0, 0, Math.SQRT1_2)
@@ -35,7 +39,7 @@ export class OrientationAssist {
   active = false
   private motion?: { alpha: number | null; beta: number | null; gamma: number | null }
   get angularRate() { return this.motion }
-  get hasOrientation() { return this.current !== undefined }
+  get hasOrientation() { return this.sensor !== undefined }
 
   async enable(includeMotion = true) {
     const generation = this.generation
@@ -56,8 +60,23 @@ export class OrientationAssist {
     if (event.alpha === null || event.beta === null || event.gamma === null) return
     const rad = Math.PI / 180
     const angle = window.screen.orientation?.angle ?? (window.orientation as number | undefined) ?? 0
-    this.effective().setFromEuler(this.euler.set(event.beta*rad, event.alpha*rad, -event.gamma*rad, 'YXZ'))
+    ;(this.sensor ??= new Quaternion()).setFromEuler(this.euler.set(event.beta*rad, event.alpha*rad, -event.gamma*rad, 'YXZ'))
       .multiply(this.backward).multiply(this.screen.setFromAxisAngle(this.z, -angle * rad))
+  }
+
+  /** Advance the smoothed orientation toward the latest sensor reading once per use. */
+  private sample() {
+    if (!this.sensor) return
+    const now = performance.now()
+    if (!this.current) {
+      this.current = this.sensor.clone()
+    } else if (this.smoothing <= 0) {
+      this.current.copy(this.sensor)
+    } else {
+      const dt = Math.max(0, (now - this.smoothedAt) / 1000)
+      this.current.slerp(this.sensor, 1 - Math.exp(-dt / Math.max(.001, this.smoothing)))
+    }
+    this.smoothedAt = now
   }
 
   private onMotion = (event: DeviceMotionEvent) => {
@@ -65,11 +84,12 @@ export class OrientationAssist {
     if (rate) this.motion = { alpha: rate.alpha, beta: rate.beta, gamma: rate.gamma }
   }
 
-  private effective() { return this.current ??= new Quaternion() }
   anchor() {
+    this.sample()
     if (this.current) (this.reference ??= new Quaternion()).copy(this.current)
   }
   predict(out: Quaternion, visual: Quaternion, maxAngle = .20) {
+    this.sample()
     if (maxAngle === Infinity && !this.reference) this.anchor()
     if (this.current && this.reference) {
       this.delta.copy(this.reference).invert().multiply(this.current)
@@ -80,13 +100,18 @@ export class OrientationAssist {
     }
     return out.copy(visual)
   }
+  /** The sensor world is Y-up; render coordinates relate to it through the visual pose at the anchor. */
+  worldUp(out: Vector3, visual: Quaternion) {
+    if (!this.reference) return undefined
+    return out.set(0, 1, 0).applyQuaternion(this.delta.copy(visual).multiply(this.reference.clone().invert())).normalize()
+  }
   stop() {
     this.generation++
     window.removeEventListener('deviceorientation', this.onSensor)
     window.removeEventListener('devicemotion', this.onMotion)
     this.motion = undefined
     this.active = false
-    this.current = this.reference = undefined
+    this.sensor = this.current = this.reference = undefined
   }
 }
 
@@ -101,6 +126,7 @@ export class MarkerTrackingProvider implements TrackingProvider {
   private detector?: InstanceType<typeof AR.Detector>
   private worker?: Worker
   private useWorker = true
+  private bitmapFallback = typeof createImageBitmap !== 'function' || typeof OffscreenCanvas === 'undefined'
   private templateId = 0
   private templateWait?: { id: number; accept: (count: number) => void; reject: (error: Error) => void }
   private naturalFactor = 1
@@ -343,6 +369,19 @@ export class MarkerTrackingProvider implements TrackingProvider {
     const processingWidth = this.mode === 'photo' ? Math.max(this.processingWidth,640) : this.processingWidth
     const processingScale = Math.min(1, processingWidth / Math.max(width, height))
     const dw = Math.round(width * processingScale), dh = Math.round(height * processingScale)
+    if (this.worker && !this.bitmapFallback) {
+      const worker = this.worker, sequence = this.sequence, mode = this.mode
+      this.sample = now
+      void createImageBitmap(video, { resizeWidth: dw, resizeHeight: dh }).then(bitmap => {
+        if (this.worker !== worker || sequence !== this.sequence) { bitmap.close(); return }
+        worker.postMessage({ type: 'frame', bitmap, timestamp: now, sequence, mode }, [bitmap])
+      }, () => {
+        if (this.worker !== worker || sequence !== this.sequence) return
+        this.bitmapFallback = true
+        this.sample = undefined
+      })
+      return
+    }
     if (dw !== this.previousWidth || dh !== this.previousHeight) {
       this.canvas.width = this.previousWidth = dw
       this.canvas.height = this.previousHeight = dh
@@ -421,6 +460,10 @@ export class MarkerTrackingProvider implements TrackingProvider {
     const age = this.time - this.lastDetection
     const limited = this.limitedThreshold
     return this.phase === 'LOST' ? 0 : this.confidence * (age > limited ? Math.max(.1, 1 - (age - limited)/(this.lossThreshold-limited)) : 1)
+  }
+  /** Gravity up in render coordinates, from the orientation sensor, once the photo anchor is held. */
+  worldUp(out: Vector3) {
+    return this.visual && this.photoAnchored ? this.imu.worldUp(out, this.visual.orientation) : undefined
   }
   getCameraPose() {
     if (!this.visual) return

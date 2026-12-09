@@ -1,27 +1,60 @@
+export type Projection = 'perspective' | 'wide' | 'panorama'
+export type Generation = {
+  engine: string; projection: Projection; profile: 'native' | 'patch';
+  budget?: number; fov?: number; remote_consent?: boolean
+}
+export type Engine = {
+  id: string; label: string; remote: boolean; available: boolean; reason?: string; projections: Projection[]
+}
 export type Job = {
   id: string; title: string; created: string; updated: string; stage: string;
-  error?: string; device?: string; demo: boolean; cached?: boolean
+  error?: string; device?: string; demo: boolean; cached?: boolean; generation?: Generation
 }
 export type Metadata = {
   image_size: [number, number]; focal_px: number;
   bounds: [[number,number,number], [number,number,number]];
   display_bounds: [[number,number,number], [number,number,number]];
-  center: [number,number,number]; mobile_gaussians: number; gaussians: number;
+  center: [number,number,number]; preview_origin?: [number,number,number]; mobile_gaussians: number; gaussians: number;
   original_bytes: number; mobile_bytes: number; detail_gaussians?: number; detail_bytes?: number; total_seconds: number;
-  roam_gaussians?: number; roam_bytes?: number;
+  preview_gaussians?: number; preview_bytes?: number; spz_bytes?: number;
+  effective_gaussians?: number; target_gaussians?: number | null;
+  /** Deepest camera depth along the photo axis before holes open (scene units); see backend/app/walk.py. */
+  walk_depth?: number | null;
+  roam_gaussians?: number; roam_bytes?: number; roam_padding?: number; ar_gaussians?: number; ar_bytes?: number;
+  /** Present when the support layer is a multi-view scene aligned under this SHARP scene. */
+  fusion?: { version: string; multiview_scene: string; support_gaussians: number };
   inference_seconds: number; device: string
+  multiview?: { views: number; registered: number; points: number; reprojection_error_px: number; train_steps: number; trained_gaussians: number }
 }
 export type Scene = Job & {
   assets: Record<'photo.jpg'|'thumbnail.webp'|'original.ply'|'mobile.compressed.ply'|'metadata.json', string>
-    & { 'detail.compressed.ply'?: string; 'roam-v1.compressed.ply'?: string }
+    & { 'ar.compressed.ply'?: string; 'detail.compressed.ply'?: string; 'roam-v1.compressed.ply'?: string; 'preview.compressed.ply'?: string; 'original.spz'?: string }
   metadata: Metadata
 }
 
-export type SceneAsset = 'detail' | 'mobile' | 'original'
+export function hasRoomPreview(scene?: Scene) {
+  const generation = scene?.generation
+  return generation?.projection === 'panorama' || generation?.engine === 'flashworld' || generation?.engine === 'marble'
+}
+
+export type SceneAsset = 'detail' | 'mobile' | 'original' | 'preview' | 'spz' | 'ar'
 
 export function sceneAsset(scene: Scene, asset: SceneAsset) {
   const { metadata, assets } = scene
-  if (asset === 'original') {
+  if (asset === 'ar' && assets['ar.compressed.ply'] && metadata.ar_gaussians && metadata.ar_bytes) {
+    return { kind: 'ar' as const, label: 'AR', url: assets['ar.compressed.ply'],
+      splats: metadata.ar_gaussians, bytes: metadata.ar_bytes }
+  }
+  if (asset === 'ar') asset = 'original'
+  if (asset === 'spz' && assets['original.spz'] && metadata.spz_bytes) {
+    return { kind: 'spz' as const, label: 'SPZ', url: assets['original.spz'],
+      splats: metadata.gaussians, bytes: metadata.spz_bytes }
+  }
+  if (asset === 'preview' && assets['preview.compressed.ply'] && metadata.preview_gaussians && metadata.preview_bytes) {
+    return { kind: 'preview' as const, label: '流畅', url: assets['preview.compressed.ply'],
+      splats: metadata.preview_gaussians, bytes: metadata.preview_bytes }
+  }
+  if (asset === 'original' || asset === 'spz') {
     return { kind: 'original' as const, label: '原始 PLY', url: assets['original.ply'],
       splats: metadata.gaussians, bytes: metadata.original_bytes }
   }
@@ -50,10 +83,11 @@ export const pair = (code: string) => api('session', {
   method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ code }),
 })
 
-export function upload(photo: File, progress: (percent: number | undefined) => void, signal: AbortSignal): Promise<Job> {
+export function upload(photo: File, progress: (percent: number | undefined) => void, signal: AbortSignal, generation?: Generation): Promise<Job> {
   return new Promise((resolve,reject) => {
     const form = new FormData()
     form.append('photo', photo)
+    if (generation) form.append('generation', JSON.stringify(generation))
     const xhr = new XMLHttpRequest()
     xhr.open('POST', '/api/jobs')
     xhr.timeout = 180_000

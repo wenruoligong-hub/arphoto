@@ -1,6 +1,6 @@
 import { Euler, Matrix4, Quaternion, Vector3 } from 'three'
 import { describe, expect, it, vi } from 'vitest'
-import { cover, intrinsics, makePoseEstimator, projection, videoToNdc } from '../src/geometry'
+import { cover, intrinsics, makePoseEstimator, photoPlacement, projection, videoToNdc } from '../src/geometry'
 import { OrientationAssist, trackingState } from '../src/tracking'
 
 describe('full perspective pose and camera cover', () => {
@@ -14,6 +14,25 @@ describe('full perspective pose and camera cover', () => {
     const videoProjection = videoToNdc({ x:u/k.width,y:v/k.height },k,crop,{x:0,y:0})
     expect(ndc.x).toBeCloseTo(videoProjection.x,8)
     expect(ndc.y).toBeCloseTo(videoProjection.y,8)
+  })
+
+  it('keeps the landing ray at the selected screen position and levels the scene without a large tilt', () => {
+    const k = intrinsics(1280,720)
+    const crop = cover(k.width,k.height,440,956)
+    const camera = new Vector3(1,2,3)
+    const orientation = new Quaternion().setFromEuler(new Euler(-.22,.34,.29))
+    const point = { x:.54,y:.47 }, up = new Vector3(0,1,0)
+    const pose = photoPlacement(point,k,crop,2.1,camera,orientation,up)
+    const screen = pose.position.clone().sub(camera).applyQuaternion(orientation.clone().invert())
+      .applyMatrix4(projection(k,crop))
+    expect(screen.x).toBeCloseTo(2*point.x-1)
+    expect(screen.y).toBeCloseTo(1-2*point.y)
+    const bearing = pose.position.clone().sub(camera).normalize()
+    const forward = new Vector3(0,0,-1).applyQuaternion(pose.orientation)
+    const right = new Vector3(1,0,0).applyQuaternion(pose.orientation)
+    expect(forward.angleTo(bearing)).toBeLessThan(.075)
+    expect(Math.abs(forward.dot(up))).toBeLessThan(Math.abs(bearing.dot(up)))
+    expect(right.dot(up)).toBeCloseTo(0,8)
   })
 
   it.each([
@@ -46,6 +65,27 @@ describe('full perspective pose and camera cover', () => {
     expect(trackingState(5,false)).toBe('TRACKING')
   })
 
+  it('reports gravity up in render coordinates for a phone pitched down at release', async () => {
+    const browser = Object.assign(new EventTarget(), { DeviceOrientationEvent: Event, screen: { orientation: { angle: 0 } } })
+    const sensor = new OrientationAssist()
+    vi.stubGlobal('window',browser)
+    try {
+      await sensor.enable(false)
+      sensor.smoothing = 0
+      // beta 90 holds the phone upright facing the horizon; 50 tilts the camera 40 degrees toward the floor.
+      browser.dispatchEvent(Object.assign(new Event('deviceorientation'), { alpha: 30, beta: 50, gamma: 0 }))
+      sensor.anchor()
+      const up = sensor.worldUp(new Vector3(), new Quaternion())!
+      expect(up.angleTo(new Vector3(0,1,0))).toBeCloseTo(40*Math.PI/180,4)
+      // Gravity leans toward the camera's back, because the view looks down.
+      expect(up.z).toBeGreaterThan(.6)
+      expect(Math.abs(up.x)).toBeLessThan(1e-6)
+    } finally {
+      sensor.stop()
+      vi.unstubAllGlobals()
+    }
+  })
+
   it('supports a full camera turn after locking a photo anchor', async () => {
     const browser = Object.assign(new EventTarget(), { DeviceOrientationEvent: Event, screen: { orientation: { angle: 0 } } })
     const sensor = new OrientationAssist()
@@ -55,13 +95,27 @@ describe('full perspective pose and camera cover', () => {
     vi.stubGlobal('window',browser)
     try {
       await sensor.enable()
+      sensor.smoothing = 0
       turn(20)
       // Permission may be granted after the photo is locked. The first reading sets the basis.
       expect(sensor.predict(out,start,Infinity).angleTo(start)).toBeCloseTo(0)
       turn(65)
       expect(sensor.predict(out,start,Infinity).angleTo(start)).toBeCloseTo(Math.PI/4)
       expect(sensor.predict(out,start).angleTo(start)).toBeCloseTo(.20)
+      // Smoothed readings ease toward a turn instead of jumping on the next frame.
+      sensor.smoothing = .06
+      let now = 1000
+      vi.spyOn(performance,'now').mockImplementation(() => now)
+      sensor.predict(out,start,Infinity)
+      turn(20)
+      now += 60
+      const eased = sensor.predict(out,start,Infinity).angleTo(start)
+      expect(eased).toBeGreaterThan(.1)
+      expect(eased).toBeLessThan(Math.PI/4-.1)
+      now += 600
+      expect(sensor.predict(out,start,Infinity).angleTo(start)).toBeCloseTo(0,3)
     } finally {
+      vi.restoreAllMocks()
       sensor.stop()
       vi.unstubAllGlobals()
     }

@@ -36,7 +36,8 @@ export class AdaptiveQualityManager {
     this.bad = this.good = 0
   }
 
-  frame(now: number, visionMs: number, allowAdaptation: boolean) {
+  /** `pacedFps` is the frame rate rendering is deliberately held to, such as the camera rate in AR. */
+  frame(now: number, visionMs: number, allowAdaptation: boolean, pacedFps?: number) {
     if (this.last && now - this.last < 1000) {
       this.frameTimes[this.index++ % this.frameTimes.length] = now - this.last
       this.count = Math.min(this.count + 1, this.frameTimes.length)
@@ -51,12 +52,16 @@ export class AdaptiveQualityManager {
     this.stats.fps = 1000 / avg
     this.stats.p50 = pick(.5)
     this.stats.p95 = pick(.95)
-    this.stats.droppedRatio = samples.reduce((sum,value) => sum + Number(value > 34), 0) / samples.length
+    // Paced rendering only reaches its target rate, so judge it by missed frames rather than by 60 fps.
+    const budget = pacedFps ? 1000 / pacedFps : undefined
+    this.stats.droppedRatio = samples.reduce((sum,value) => sum + Number(value > (budget ? budget * 1.6 : 34)), 0) / samples.length
     if (this.choice !== 'auto' || !allowAdaptation) return false
-    if (this.stats.fps < 34 || this.stats.p95 > 42 || visionMs > 51) {
+    const slow = budget ? this.stats.fps < pacedFps! * .75 || this.stats.p95 > budget * 2.1 : this.stats.fps < 34 || this.stats.p95 > 42
+    const smooth = budget ? this.stats.fps > pacedFps! * .93 && this.stats.p95 < budget * 1.55 : this.stats.fps > 52 && this.stats.p95 < 22
+    if (slow || visionMs > 51) {
       this.bad++
       this.good = 0
-    } else if (this.stats.fps > 52 && this.stats.p95 < 22 && visionMs < 32) {
+    } else if (smooth && visionMs < 32) {
       this.good++
       this.bad = 0
     } else {

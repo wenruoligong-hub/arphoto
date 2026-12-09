@@ -101,7 +101,10 @@ export class NaturalFeatureTracker {
       let best = 256, second = 256, found = -1
       for (let j=0;j<ref.points.length;j++) {
         let distance = 0
-        for (let k=0;k<8;k++) distance += bitCount(ref.words[j*8+k] ^ frame.words[i*8+k])
+        for (let k=0;k<8;k++) {
+          distance += bitCount(ref.words[j*8+k] ^ frame.words[i*8+k])
+          if (distance >= second) break
+        }
         if (distance >= second) continue
         const old = ref.points[found]
         const candidate = ref.points[j]
